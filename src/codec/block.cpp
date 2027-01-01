@@ -40,6 +40,14 @@ std::uint32_t frame_count(std::uint64_t data_size) {
     return static_cast<std::uint32_t>((data_size + FrameCodec::frame_payload - 1) / FrameCodec::frame_payload);
 }
 
+std::uint64_t frames_size(std::uint64_t block_size) {
+    constexpr std::uint64_t stored = FrameCodec::frame_payload + hash_size;  // a whole frame and its hash
+    if (block_size < footer_size) throw Error("this file is not a block");
+    const auto rest = block_size - footer_size, frames = (rest + stored - 1) / stored;
+    if (rest < frames * hash_size || frame_count(rest - frames * hash_size) != frames) throw Error("this file is not a block");
+    return rest - frames * hash_size;
+}
+
 Bytes make_trailer(const BlockFooter& footer, View frame_hashes) {
     Bytes out(frame_hashes.begin(), frame_hashes.end());
     out.insert(out.end(), footer.file_id.begin(), footer.file_id.end());

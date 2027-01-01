@@ -13,6 +13,7 @@
 #include <windows.h>
 
 #include <aclapi.h>
+#include <dpapi.h>
 #include <winioctl.h>
 
 namespace fs = std::filesystem;
@@ -152,6 +153,26 @@ void make_private(const fs::path& folder) {
     }
     if (!done) throw Error(std::format("cannot reserve {} for the user", utf8(folder)));
 }
+
+namespace {
+
+Bytes convert(View in, bool protect) {
+    DATA_BLOB from{static_cast<DWORD>(in.size()), reinterpret_cast<BYTE*>(const_cast<std::byte*>(in.data()))}, to{};
+    const auto done = protect ? CryptProtectData(&from, L"tgdisk", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &to)
+                              : CryptUnprotectData(&from, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &to);
+    if (!done) fail("key protected by Windows");
+    const auto* data = reinterpret_cast<const std::byte*>(to.pbData);
+    Bytes out(data, data + to.cbData);
+    SecureZeroMemory(to.pbData, to.cbData);
+    LocalFree(to.pbData);
+    return out;
+}
+
+}  // namespace
+
+Bytes protect(View secret) { return convert(secret, true); }
+
+Bytes unprotect(View protected_secret) { return convert(protected_secret, false); }
 
 bool letter_in_use(char letter) { return (GetLogicalDrives() >> ((letter | 0x20) - 'a') & 1) != 0; }
 

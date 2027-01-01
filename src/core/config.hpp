@@ -15,6 +15,7 @@ struct DiskConfig {
     std::uint64_t size = 0;
     std::int64_t data_chat_id = 0;  // 0 with --local-store
     std::int64_t meta_chat_id = 0;
+    bool encrypted = false;
 };
 
 struct Config {

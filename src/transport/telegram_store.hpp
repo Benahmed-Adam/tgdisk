@@ -70,8 +70,12 @@ public:
 
     Task<void> append(const std::string& name, const std::string& segment) override;
     Task<std::vector<std::string>> segments(std::size_t limit) override;
+    Task<std::string> first() override;
 
 private:
+    std::vector<MessageId> messages(std::size_t limit);  // most recent first
+    std::string segment(MessageId id);
+
     std::shared_ptr<TelegramClient> client_;
     std::int64_t chat_id_;
 };

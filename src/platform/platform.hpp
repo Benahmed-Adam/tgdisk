@@ -65,6 +65,10 @@ Id machine_id(const std::filesystem::path& data_dir);
 // Reserves a folder, and what it contains, for the current user.
 void make_private(const std::filesystem::path& folder);
 
+// Encrypts a secret so that only this Windows user can read it, on this computer. Both throw std::system_error.
+Bytes protect(View secret);
+Bytes unprotect(View protected_secret);
+
 // True if a drive already has this letter.
 bool letter_in_use(char letter);
 

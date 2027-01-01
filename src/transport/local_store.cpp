@@ -98,12 +98,24 @@ Task<void> LocalMetaLog::append(const std::string& name, const std::string& segm
     });
 }
 
+std::vector<fs::path> LocalMetaLog::files() const {
+    std::vector<fs::path> files;
+    for (const auto& entry : fs::directory_iterator(folder_))
+        if (entry.path().extension() == ".jsonl") files.push_back(entry.path());
+    std::ranges::sort(files);
+    return files;
+}
+
+Task<std::string> LocalMetaLog::first() {
+    return defer([this] {
+        const auto files = this->files();
+        return files.empty() ? std::string() : read_file(files.front());
+    });
+}
+
 Task<std::vector<std::string>> LocalMetaLog::segments(std::size_t limit) {
     return defer([=, this] {
-        std::vector<fs::path> files;
-        for (const auto& entry : fs::directory_iterator(folder_))
-            if (entry.path().extension() == ".jsonl") files.push_back(entry.path());
-        std::ranges::sort(files);
+        const auto files = this->files();
         std::vector<std::string> segments;
         for (std::size_t i = files.size() - std::min(limit, files.size()); i < files.size(); ++i)
             segments.push_back(read_file(files[i]));

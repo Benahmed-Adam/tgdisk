@@ -9,6 +9,7 @@ add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 
 find_package(blake3 CONFIG REQUIRED)
 find_package(CLI11 CONFIG REQUIRED)
+find_package(OpenSSL REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(Td CONFIG REQUIRED)
 find_package(tomlplusplus CONFIG REQUIRED)
@@ -17,6 +18,7 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 # Everything but the Telegram transport: tgdisk links it to TDLib, and the tests to a simulated TDLib.
 add_library(tgdisk_core STATIC
   src/codec/block.cpp
+  src/codec/cipher.cpp
   src/cache/frame_cache.cpp
   src/core/config.cpp
   src/core/file_system.cpp
@@ -31,11 +33,12 @@ add_library(tgdisk_core STATIC
   src/meta/journal.cpp
   src/platform/local_socket.cpp
   src/platform/platform.cpp
+  src/transport/encrypted_store.cpp
   src/transport/local_store.cpp)
 target_include_directories(tgdisk_core PUBLIC src)
 target_link_libraries(tgdisk_core
   PUBLIC spdlog::spdlog
-  PRIVATE BLAKE3::blake3 tomlplusplus::tomlplusplus unofficial::sqlite3::sqlite3 icu ws2_32)
+  PRIVATE BLAKE3::blake3 OpenSSL::Crypto tomlplusplus::tomlplusplus unofficial::sqlite3::sqlite3 crypt32 icu ws2_32)
 
 add_executable(tgdisk apps/tgdisk/main.cpp src/transport/telegram_store.cpp)
 target_link_libraries(tgdisk PRIVATE tgdisk_core CLI11::CLI11 Td::TdStatic)

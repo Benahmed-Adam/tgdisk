@@ -8,7 +8,7 @@ Use private Telegram channels as disks in Windows Explorer. Create as many as yo
 
 tgdisk is an unofficial project, not affiliated with Telegram.
 
-tgdisk is not a backup: Telegram can close an account or change its limits. Use a dedicated Telegram account and keep another copy of your files. Files are **not encrypted**: Telegram, and anyone with access to the account, can read them.
+tgdisk is not a backup: Telegram can close an account or change its limits. Use a dedicated Telegram account and keep another copy of your files. A disk is only encrypted if you choose it when you create it: otherwise Telegram, and anyone with access to the account, can read its files.
 
 ## Installing
 
@@ -29,7 +29,7 @@ To uninstall, choose "Uninstall tgdisk" in the Start menu, or "tgdisk" among the
 
 1. Use a dedicated Telegram account, and keep another copy of your files.
 2. Create an `api_id` with that account on <https://my.telegram.org>.
-3. Open tgdisk from the Start menu and choose "Log in". It asks for everything needed in a console, as `tgdisk setup` does: the login, then the name, size and letter of the first disk. It then mounts it.
+3. Open tgdisk from the Start menu and choose "Log in". It asks for everything needed in a console, as `tgdisk setup` does: the login, then the name, size and letter of the first disk, and a passphrase to encrypt it. It then mounts it.
 
 The same thing in a terminal, step by step:
 
@@ -37,6 +37,7 @@ The same thing in a terminal, step by step:
 tgdisk login                                    # asks for the api_id, phone number and code, then adds the existing disks
 tgdisk create Videos --size 2TB                 # takes the first free letter
 tgdisk create Documents --size 100GB --letter U:
+tgdisk create Private --size 50GB --encrypt     # asks for a passphrase
 tgdisk disks                                    # letter, name, space used and size of each disk
 tgdisk set Documents --size 200GB               # or --letter
 tgdisk delete Documents                         # for good, with all its files: asks for a confirmation
@@ -48,6 +49,19 @@ tgdisk delete Documents                         # for good, with all its files: 
 - The size is the limit you choose: nothing is reserved on Telegram. Units are those of Explorer, where 1 GB is 1,024 MB.
 - `tgdisk delete` erases the two channels of a disk, and what this computer keeps of it, files never sent included. Nothing brings them back. Unmount the disks first. If it is interrupted, run it again. On the other computers that use the disk, run it too, to remove it from their configuration.
 - To stop using a disk on one computer without deleting it, remove its `[[disks]]` section from the configuration. The next `tgdisk login` brings it back.
+
+## Encrypted disks
+
+Without its passphrase, nobody can read the files of an encrypted disk, or their names and folders.
+
+- Choose the passphrase with `tgdisk create --encrypt` or `tgdisk setup`. Each disk can have its own, or the same as the others. The window does not create encrypted disks yet, but it mounts and manages them.
+- On another computer, `tgdisk login` or `tgdisk setup` asks for it once. Windows then keeps the key for your user, and the disks mount without asking anything.
+- **Without the passphrase and the recovery code, and once no computer has the key any more, the files are lost.** Nobody can bring them back. The recovery code is shown once, when the disk is created: write it down.
+- Choose several words that nobody would guess. Whoever has the Telegram account can try as many passphrases as they like. The passphrase cannot be changed.
+- Telegram still sees the name and size of the disk, and the number, size and date of the blocks.
+- On this computer, the cache, the list of files and the files waiting to be sent are not encrypted. BitLocker can protect them.
+- An existing disk cannot be encrypted: create another one, copy the files there, then delete the first one.
+- Versions 0.3.0 and earlier refuse encrypted disks.
 
 ## The window
 

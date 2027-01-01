@@ -487,6 +487,7 @@ TEST_CASE("Telegram: the META segments come back in order") {
     REQUIRE(segments.size() == 40);
     CHECK(segments.front() == "1");
     CHECK(segments.back() == "40");
+    CHECK(meta.first().get() == "1");
     CHECK(meta.segments(2).get() == std::vector<std::string>{"39", "40"});
 }
 

@@ -644,22 +644,35 @@ Task<void> TelegramMetaLog::append(const std::string& name, const std::string& s
     });
 }
 
+std::vector<MessageId> TelegramMetaLog::messages(std::size_t limit) {
+    std::vector<MessageId> ids;
+    client_->session_->history(chat_id_, [&](const td_api::message& message) {
+        const auto text = caption(message);
+        if (text.starts_with(caption_prefix) && text.ends_with(".jsonl")) ids.push_back(message.id_);
+        return ids.size() < limit;
+    });
+    return ids;
+}
+
+std::string TelegramMetaLog::segment(MessageId id) {
+    const auto bytes = client_->session_->download(chat_id_, id, 0, 0, Priority::journal);
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
 Task<std::vector<std::string>> TelegramMetaLog::segments(std::size_t limit) {
     return defer([=, this] {
-        auto& session = *client_->session_;
-        std::vector<MessageId> ids;
-        session.history(chat_id_, [&](const td_api::message& message) {
-            const auto text = caption(message);
-            if (text.starts_with(caption_prefix) && text.ends_with(".jsonl")) ids.push_back(message.id_);
-            return ids.size() < limit;
-        });
+        auto ids = messages(limit);
         std::ranges::reverse(ids);
         std::vector<std::string> segments;
-        for (const auto id : ids) {
-            const auto bytes = session.download(chat_id_, id, 0, 0, Priority::journal);
-            segments.emplace_back(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-        }
+        for (const auto id : ids) segments.push_back(segment(id));
         return segments;
+    });
+}
+
+Task<std::string> TelegramMetaLog::first() {
+    return defer([this] {
+        const auto ids = messages(std::numeric_limits<std::size_t>::max());
+        return ids.empty() ? std::string() : segment(ids.back());
     });
 }
 

@@ -15,6 +15,7 @@
 #include "meta/journal.hpp"
 #include "platform/local_socket.hpp"
 #include "platform/platform.hpp"
+#include "transport/encrypted_store.hpp"
 #include "transport/local_store.hpp"
 #include "transport/telegram_store.hpp"
 
@@ -33,6 +34,7 @@ struct Context {
     fs::path config_file;
     std::string local_store;
     Config config;
+    mutable std::string passphrase;  // last one that opened a disk: the others may have the same
 
     fs::path folder(const DiskConfig& disk) const { return config.data_dir / "disks" / fs::path(disk.name); }
 
@@ -61,13 +63,64 @@ std::shared_ptr<TelegramClient> connect(const Config& config, const Ask& ask = {
     return client;
 }
 
-Stores open_stores(const Context& context, const DiskConfig& disk, std::shared_ptr<TelegramClient> client = {}) {
+// What the channels hold, encrypted or not.
+Stores open_channels(const Context& context, const DiskConfig& disk, std::shared_ptr<TelegramClient> client = {}) {
     if (!context.local_store.empty()) {
         const auto folder = fs::path(context.local_store) / fs::path(disk.name);
         return {std::make_unique<LocalStore>(folder / "data"), std::make_unique<LocalMetaLog>(folder / "meta")};
     }
     if (!client) client = connect(context.config);
     return {std::make_unique<TelegramStore>(client, disk.data_chat_id), std::make_unique<TelegramMetaLog>(client, disk.meta_chat_id)};
+}
+
+Stores open_stores(const Context& context, const DiskConfig& disk, const std::shared_ptr<TelegramClient>& client = {}) {
+    if (disk.encrypted && !saved_key(context.folder(disk)))
+        throw Error(std::format("the key of \"{}\" is not on this computer: run \"tgdisk login\" and type its passphrase", disk.name));
+    auto stores = open_channels(context, disk, client);
+    if (disk.encrypted) encrypt(stores.data, stores.meta, context.folder(disk));
+    return stores;
+}
+
+// Locks a new disk. Its channels must be empty.
+void create_key(const Context& context, const DiskConfig& disk, MetaLog& meta) {
+    constexpr std::size_t shortest = 12;
+    std::cerr << std::format("The passphrase of \"{}\" will be asked once on each computer. Choose several words that nobody would guess:\n"
+                             "whoever has the Telegram account can try as many as they like.\n", disk.name);
+    std::string passphrase;
+    for (;;) {
+        passphrase = ask(std::format("Passphrase, at least {} characters", shortest), true);
+        // Bytes that start a character in UTF-8.
+        const auto count = std::ranges::count_if(passphrase, [](char c) { return (c & 0xC0) != 0x80; });
+        if (static_cast<std::size_t>(count) < shortest) std::cerr << "Too short.\n";
+        else if (ask("The same again", true) == passphrase) break;
+        else std::cerr << "They are different.\n";
+    }
+    const auto key = random_key();
+    const auto record = key_record(key, passphrase);
+    // Before anything is stored: after an interruption, the passphrase is enough to go on.
+    std::cout << std::format("\nRecovery code of \"{}\", shown only this once:\n\n  {}\n\n"
+                             "Write it down, away from this computer. Without the passphrase and without this code, the files are lost.\n\n",
+                             disk.name, recovery_code(key))
+              << std::flush;
+    meta.append("000000000000-key.jsonl", record).get();
+    if (meta.first().get() != record) throw Error("another computer is creating the same disk: try again");
+    save_key(context.folder(disk), key);
+}
+
+// Asks for the key of a disk created on another computer, unless it is already here.
+void fetch_key(const Context& context, const DiskConfig& disk, const std::string& record) {
+    if (const auto key = saved_key(context.folder(disk)); key && opens(record, *key)) return;
+    std::optional<Key> key;
+    if (!context.passphrase.empty()) key = unlock_key(record, context.passphrase);
+    while (!key) {
+        const auto secret = ask(std::format("Passphrase of \"{}\", or its recovery code (empty to give up)", disk.name), true);
+        if (secret.empty()) throw Error("this disk is encrypted: it needs its passphrase");
+        key = parse_recovery_code(secret);
+        if (key && !opens(record, *key)) key.reset();
+        if (!key && (key = unlock_key(record, secret))) context.passphrase = secret;
+        if (!key) std::cerr << "It does not open this disk.\n";
+    }
+    save_key(context.folder(disk), *key);
 }
 
 void check_size(std::uint64_t size, const fs::path& index_file) {
@@ -100,14 +153,26 @@ void create(const Context& context, DiskConfig disk, std::shared_ptr<TelegramCli
         disk.meta_chat_id = client->find_or_create_channel(std::format("tgdisk {} META", disk.name));
     }
     // The channels may already exist, from another computer or a lost configuration: their files come back.
+    fs::create_directories(context.folder(disk));
+    {
+        const auto channels = open_channels(context, disk, client);
+        const auto first = channels.meta->first().get();
+        if (is_key_record(first)) {
+            fetch_key(context, disk, first);
+            disk.encrypted = true;
+        } else if (disk.encrypted) {
+            if (!first.empty()) throw Error(std::format("the disk \"{}\" already exists, without encryption: choose another name", disk.name));
+            create_key(context, disk, *channels.meta);
+        }
+    }
     const auto stores = open_stores(context, disk, client);
     const auto index_file = context.folder(disk) / "index.db";
-    fs::create_directories(context.folder(disk));
     rebuild(index_file, *stores.meta, *stores.data);
     check_size(disk.size, index_file);
     describe(context, disk, client.get());
     save_config(context.config_file, add_disk(context.config_file, disk));
-    std::cout << std::format("Disk \"{}\" ready: {} on {}\n", disk.name, size_text(disk.size), disk.letter);
+    std::cout << std::format("Disk \"{}\" ready: {} on {}{}\n", disk.name, size_text(disk.size), disk.letter,
+                             disk.encrypted ? ", encrypted" : "");
 }
 
 // Once started, it can be run again until it succeeds: the disk leaves the configuration last.
@@ -151,9 +216,13 @@ void find_disks(Context& context, const std::shared_ptr<TelegramClient>& client)
                     throw Error(std::format("found on the account, but its size is missing. To add it: tgdisk create \"{}\" --size 100GB",
                                             found.name));
                 create(context, found, client);
-            } else if (found.size != 0 && found.size != known->size) {
-                save_config(context.config_file, change_disk(context.config_file, known->name, found.size, {}));
-                std::cout << std::format("Disk \"{}\": its size is now {}\n", known->name, size_text(found.size));
+            } else {
+                if (found.size != 0 && found.size != known->size) {
+                    save_config(context.config_file, change_disk(context.config_file, known->name, found.size, {}));
+                    std::cout << std::format("Disk \"{}\": its size is now {}\n", known->name, size_text(found.size));
+                }
+                if (known->encrypted && !saved_key(context.folder(*known)))
+                    fetch_key(context, *known, open_channels(context, *known, client).meta->first().get());
             }
             context.config = load_config(context.config_file);
         } catch (const std::exception& error) {
@@ -165,8 +234,9 @@ void find_disks(Context& context, const std::shared_ptr<TelegramClient>& client)
 void list_disks(const Context& context) {
     if (context.config.disks.empty()) std::cout << "No disk yet: run \"tgdisk create\".\n";
     for (const auto& disk : context.config.disks)
-        std::cout << std::format("{}  {}: {} used of {}\n", disk.letter, disk.name,
-                                 size_text(Index(context.folder(disk) / "index.db").total_size()), size_text(disk.size));
+        std::cout << std::format("{}  {}: {} used of {}{}\n", disk.letter, disk.name,
+                                 size_text(Index(context.folder(disk) / "index.db").total_size()), size_text(disk.size),
+                                 disk.encrypted ? ", encrypted" : "");
 }
 
 void list_deleted(Index index) {
@@ -212,7 +282,6 @@ void setup(Context& context, const fs::path& socket, const std::string& config_f
             client = connect(config, [first = true](std::string_view question, bool secret) mutable {
                 if (std::exchange(first, false))
                     std::cout << "First, log in to Telegram, if possible with an account used only for tgdisk.\n"
-                                 "Your files are not encrypted: do not store passwords or identity documents.\n"
                                  "1. Open https://my.telegram.org and sign in with the phone number of the account.\n"
                                  "2. Choose \"API development tools\" and create an application, with any name.\n"
                                  "3. Copy its api_id and api_hash here.\n\n";
@@ -231,6 +300,8 @@ void setup(Context& context, const fs::path& socket, const std::string& config_f
             disk.name = answer("\nName of the disk", "tgdisk");
             const auto size = answer("Size, such as 500MB, 100GB or 2TB", "100GB");
             disk.letter = answer("Drive letter", free_letter(config));
+            // Nobody else could read its files, but losing the passphrase loses them.
+            disk.encrypted = !answer("Encrypt its files, with a passphrase? y or n", "y").starts_with('n');
             try {
                 disk.size = parse_size(size);
                 create(context, disk, client);
@@ -289,6 +360,7 @@ int main(int argc, char** argv) {
     create_disk->add_option("name", disk.name, "Name shown in Explorer")->required();
     create_disk->add_option("--size", size, "Size, such as 500MB, 100GB or 2TB")->required();
     create_disk->add_option("--letter", disk.letter, "Drive letter, such as T: (default: the first free one)");
+    create_disk->add_flag("--encrypt", disk.encrypted, "Asks for a passphrase, without which nobody can read the files or their names");
     auto* set = app.add_subcommand("set", "Changes the size or the letter of a disk");
     set->add_option("name", chosen)->required();
     auto* new_size = set->add_option("--size", size, "New size, such as 500MB, 100GB or 2TB");

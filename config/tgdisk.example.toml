@@ -16,6 +16,7 @@ letter = "U:"
 size = "500GiB"
 data_chat_id = -1003333333333
 meta_chat_id = -1004444444444
+encrypted = true                          # written by "tgdisk create --encrypt": changing it here encrypts nothing
 
 [blocks]
 frames_per_block = 256                    # applies to new files
