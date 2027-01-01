@@ -11,12 +11,12 @@ tgdisk is not a backup: Telegram can close an account or change its limits. Use 
 | 1 | `login`, `create`, `put`, `get`, `ls`, `rebuild` | Done. On the real service, a 2.3 GB file uploaded and then downloaded after a `rebuild` has an identical hash |
 | 2 | `bench` | Done, target met in every measurement, over Wi-Fi with a 2.3 GB file. The last three: 67 to 69 Mbit/s sequential, 95% of seeks under 0.52 to 0.82 s, and under 0.96 to 1.76 s during a sequential read (2.2 s at most) |
 | 3 | `tgdiskd` daemon, read-only disks | Done. The disk shows up in Explorer, refuses every write, reads at 52 Mbit/s; text files and videos open with a double-click. A 5-minute video resumes 0.7 to 1.9 s after a seek. One sequential read stalled for 15 s, once; the cause is unknown and it was not reproduced |
-| 4 | Copying, replacing, renaming and deleting in Explorer, `verify`, `gc`, `takeover` | Written and tested with a local folder in place of Telegram, including a process killed at each step of a write. Not tried on the real service yet |
+| 4 | Copying, replacing, renaming and deleting in Explorer, `verify`, `gc`, `takeover` | Done. On the real service, a 300 MB file left in 55 s and read back identical in 46 s; files renamed, moved, replaced, changed and deleted, and uploads interrupted by `unmount` that resumed at the next mount. Killing the process at each step of a write is tested with a local folder in place of Telegram |
 | 5 | Changing part of a large file without downloading all of it | To do |
 
 ## Installing
 
-There is no public release yet: the first one will come once writing has been tried on the real service. Until then, every successful [CI run](https://github.com/Benahmed-Adam/tgdisk/actions) keeps the installer of its version, or you can [build it](#building).
+There is no public release yet. Until then, every successful [CI run](https://github.com/Benahmed-Adam/tgdisk/actions) keeps the installer of its version, or you can [build it](#building).
 
 The installer works for the current user, on 64-bit Windows 10 (version 1903) or later. It adds the programs, the WinFsp driver if it is missing, and, if you want, mounting at sign-in and the `tgdisk` command in the PATH. Its last page opens the guided setup, also found in the Start menu. Only WinFsp asks for administrator rights.
 
