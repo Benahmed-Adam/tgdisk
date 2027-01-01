@@ -41,6 +41,7 @@ Source: "{#WinFsp}"; DestName: "winfsp.msi"; Flags: dontcopy
 Name: "{userprograms}\tgdisk\Set up tgdisk"; Filename: "{app}\tgdisk.exe"; Parameters: "setup"
 Name: "{userprograms}\tgdisk\Mount my disks"; Filename: "{app}\tgdisk.exe"; Parameters: "mount"
 Name: "{userprograms}\tgdisk\Unmount my disks"; Filename: "{app}\tgdisk.exe"; Parameters: "unmount"
+Name: "{userprograms}\tgdisk\Uninstall tgdisk"; Filename: "{uninstallexe}"
 Name: "{userstartup}\tgdisk"; Filename: "{app}\tgdiskd.exe"; Tasks: startup
 
 [Registry]
@@ -111,8 +112,79 @@ begin
       'Run this installer again, or get WinFsp from https://github.com/winfsp/winfsp/releases/latest.', mbError, MB_OK, IDOK);
 end;
 
+{ Files that exist nowhere else: waiting to be sent, or set aside after the loss of an index. }
+function UnsentFiles: Integer;
+var
+  Disks, Folder: String;
+  Disk, Staging, Item: TFindRec;
+begin
+  Result := 0;
+  Disks := ExpandConstant('{localappdata}\tgdisk\data\disks\');
+  if FindFirst(Disks + '*', Disk) then
+  try
+    repeat
+      if (Disk.Name <> '.') and (Disk.Name <> '..') and FindFirst(Disks + Disk.Name + '\staging*', Staging) then
+      try
+        repeat
+          Folder := Disks + Disk.Name + '\' + Staging.Name;
+          if FindFirst(Folder + '\*', Item) then
+          try
+            repeat
+              if (Item.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then Result := Result + 1;
+            until not FindNext(Item);
+          finally
+            FindClose(Item);
+          end;
+        until not FindNext(Staging);
+      finally
+        FindClose(Staging);
+      end;
+    until not FindNext(Disk);
+  finally
+    FindClose(Disk);
+  end;
+end;
+
+var
+  DeleteData: Boolean;
+
+{ "No" is the answer of a silent uninstallation, unless it was started with /DELETEDATA. }
+procedure AskDeleteData;
+var
+  Question: String;
+  Unsent, I: Integer;
+begin
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/DELETEDATA') = 0 then DeleteData := True;
+  if DeleteData then Exit;
+  Question := 'Also delete the settings and the Telegram session from this computer?' + #13#10#13#10 +
+    'The files already on Telegram stay there. Choose No if you plan to install tgdisk again.';
+  Unsent := UnsentFiles;
+  if Unsent > 0 then
+    Question := Question + #13#10#13#10 + 'WARNING: files not sent to Telegram yet: ' + IntToStr(Unsent) +
+      '. Yes deletes them for good. To keep them, choose No: they leave once tgdisk is installed again and the disks are mounted.';
+  DeleteData := SuppressibleMsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+end;
+
+{ Only the default folders: a "data_dir" or "cache_dir" chosen in the settings may hold something else. }
+procedure DeleteFolder(Folder: String);
+begin
+  Folder := ExpandConstant(Folder);
+  if DirExists(Folder) and not DelTree(Folder, True, True, True) then
+    SuppressibleMsgBox('Some files could not be deleted. You can delete this folder yourself:' + #13#10 + Folder, mbError, MB_OK, IDOK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usUninstall) and (PathWithoutApp <> UserPath) then
-    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', PathWithoutApp);
+  if CurUninstallStep = usUninstall then begin
+    if PathWithoutApp <> UserPath then RegWriteExpandStringValue(HKCU, 'Environment', 'Path', PathWithoutApp);
+    AskDeleteData;
+  end;
+  { The disks are unmounted by then. }
+  if CurUninstallStep = usPostUninstall then
+    if DeleteData then begin
+      DeleteFolder('{localappdata}\tgdisk');
+      DeleteFolder('{userappdata}\tgdisk');
+    end else
+      DeleteFolder('{localappdata}\tgdisk\cache');
 end;

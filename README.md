@@ -20,7 +20,14 @@ There is no public release yet. Until then, every successful [CI run](https://gi
 
 The installer works for the current user, on 64-bit Windows 10 (version 1903) or later. It adds the programs, the WinFsp driver if it is missing, and, if you want, mounting at sign-in and the `tgdisk` command in the PATH. Its last page opens the guided setup, also found in the Start menu. Only WinFsp asks for administrator rights.
 
-The installer is not signed: Windows SmartScreen may show a warning, and "More info" then lets you run it. Uninstalling keeps your settings and the Telegram session, in `%APPDATA%\tgdisk` and `%LOCALAPPDATA%\tgdisk`. WinFsp is removed separately, in the Windows settings.
+The installer is not signed: Windows SmartScreen may show a warning, and "More info" then lets you run it.
+
+To uninstall, choose "Uninstall tgdisk" in the Start menu, or "tgdisk" among the apps in the Windows settings. It unmounts the disks, then removes the programs, the shortcuts, the PATH entry and the cache. It also asks whether to delete your settings, the Telegram session and the local data, in `%APPDATA%\tgdisk` and `%LOCALAPPDATA%\tgdisk`, and warns you if files have not been sent yet. By default they stay, for a later installation.
+
+- Your files on Telegram are never touched.
+- Deleting the session from the computer does not remove it from the account: end it in Telegram, under Settings > Devices.
+- A `data_dir` or `cache_dir` that you moved elsewhere stays: delete it yourself.
+- WinFsp stays, as other programs may use it. Remove it in the Windows settings.
 
 ## First use
 
