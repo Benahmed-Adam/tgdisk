@@ -66,4 +66,6 @@ A bug fix comes with a test that fails without it, and a new behavior with a tes
 2. Keep to one subject, and update the README or the design if the behavior changes.
 3. Check that the tests pass, then open the pull request and explain why the change is needed.
 
+It can be merged once the `build` check is green, the owner of the project has approved it and the review comments are resolved. A new commit cancels the approval given before.
+
 Each pull request becomes a single commit on `main`, named after its title. Write the title like the existing commits: "Add the Windows installer". By contributing, you agree that your work is published under the [MIT license](LICENSE).
