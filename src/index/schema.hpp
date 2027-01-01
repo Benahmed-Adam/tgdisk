@@ -87,6 +87,23 @@ CREATE INDEX journal_pending ON journal(seq) WHERE published = 0;
 
 ALTER TABLE generations ADD COLUMN obsolete_ns INTEGER;
 UPDATE generations SET obsolete_ns = unixepoch() * 1000000000 WHERE state = 'OBSOLETE';
+)",
+                                              R"(
+-- Contents changed in part: their first `base_size` bytes come from the blocks of an older version, except the frames whose
+-- bit is set in `frames`.
+ALTER TABLE staged ADD COLUMN base_size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE staged ADD COLUMN frames BLOB NOT NULL DEFAULT x'';
+
+CREATE TABLE staged_base (               -- these blocks. A copy: the older version may leave the index before the contents
+  file         TEXT NOT NULL REFERENCES staged(file) ON DELETE CASCADE,
+  block_index  INTEGER NOT NULL,
+  file_id      BLOB NOT NULL,            -- file they were sent for
+  block_uid    BLOB NOT NULL,
+  message_id   INTEGER NOT NULL,
+  data_size    INTEGER NOT NULL,
+  frame_hashes BLOB NOT NULL,            -- empty if unknown, or known by the table `blocks`
+  PRIMARY KEY (file, block_index)
+);
 )"};
 
 }  // namespace tgdisk

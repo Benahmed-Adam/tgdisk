@@ -201,6 +201,13 @@ void FrameCache::cancel(std::uint64_t reader) {
     });
 }
 
+void FrameCache::add(const Block& block, std::uint32_t index, Bytes bytes) {
+    Fetch fetch{{block->ref.uid, index}, block, Priority::prefetch, 0};
+    fetch.frame = std::make_shared<const Bytes>(std::move(bytes));
+    const std::lock_guard lock(mutex_);
+    store(fetch);
+}
+
 std::uint64_t FrameCache::used() {
     const std::lock_guard lock(mutex_);
     return used_;
@@ -274,6 +281,43 @@ void FrameCache::work() {
         done_.notify_all();
         work_.notify_all();
     }
+}
+
+CachedFile::CachedFile(File file) {
+    std::uint64_t size = 0;
+    for (const auto& block : file.blocks) ends_.push_back(size += block.data_size);
+    for (auto& block : file.blocks)
+        blocks_.push_back(std::make_shared<CachedBlock>(CachedBlock{
+            std::move(block), file.file_id, static_cast<std::uint32_t>(blocks_.size()), size <= FrameCodec::frame_payload}));
+}
+
+CachedFile::Position CachedFile::locate(std::uint64_t offset) const {
+    const auto i = static_cast<std::size_t>(std::ranges::upper_bound(ends_, offset) - ends_.begin());
+    const auto start = i == 0 ? 0 : ends_[i - 1];
+    const auto frame_index = (offset - start) / FrameCodec::frame_payload;
+    const auto first = start + frame_index * FrameCodec::frame_payload;
+    return {&blocks_[i], static_cast<std::uint32_t>(frame_index), first, std::min(first + FrameCodec::frame_payload, ends_[i])};
+}
+
+void CachedFile::read(FrameCache& cache, std::uint64_t offset, std::span<std::byte> out) const {
+    while (!out.empty()) {
+        const auto position = locate(offset);
+        const auto content = cache.read(*position.block, position.frame);
+        const auto piece = View(*content).subspan(static_cast<std::size_t>(offset - position.begin));
+        const auto count = std::min(piece.size(), out.size());
+        std::ranges::copy(piece.first(count), out.begin());
+        out = out.subspan(count);
+        offset += count;
+    }
+}
+
+File CachedFile::file() const {
+    File file;
+    for (const auto& block : blocks_) {
+        file.file_id = block->file_id;
+        file.blocks.push_back({block->ref.uid, block->ref.message_id, block->ref.data_size, {}});
+    }
+    return file;
 }
 
 }  // namespace tgdisk

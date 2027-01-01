@@ -71,7 +71,7 @@ tgdisk unmount    # unmounts the disks and stops the daemon
 - **A copy finished in Explorer is not on Telegram yet.** The file first stays on this computer, in `%LOCALAPPDATA%\tgdisk\data`, and leaves in the background 5 seconds after it is closed. `tgdisk status` shows what is still waiting. If you unmount or turn off the computer, sending resumes at the next mount. Never delete that folder while files are waiting.
 - Up to 50 GB can wait, and 5 GB always stay free on the computer. Beyond that, copies are refused with "not enough space": wait for the uploads, or change `[staging]` in the configuration.
 - Deleting is immediate, without the recycle bin. Telegram keeps the contents until `tgdisk gc`, but no command brings a deleted file back.
-- Changing part of a file already sent first downloads all of it, and is refused above 256 MB. Replacing it whole has no limit.
+- Changing one byte of a large file sends up to 256 MB again, and may download as much: Telegram cannot change part of a document. Only the parts touched take room on the computer.
 - Attributes, creation dates and permissions are not kept, only the modification date.
 - After a crash or a power cut, closed files are all there. One that was being changed gets its previous version back, next to a "(recovered)" copy of the new one; a new file whose copy had not finished is removed.
 - Run `tgdisk mount` without administrator rights, otherwise Explorer would not see the disks.
@@ -91,7 +91,7 @@ WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos: <https://g
 | 2 | `bench` | Done, target met in every measurement, over Wi-Fi with a 2.3 GB file. The last three: 67 to 69 Mbit/s sequential, 95% of seeks under 0.52 to 0.82 s, and under 0.96 to 1.76 s during a sequential read (2.2 s at most) |
 | 3 | `tgdiskd` daemon, read-only disks | Done. The disk shows up in Explorer, refuses every write, reads at 52 Mbit/s; text files and videos open with a double-click. A 5-minute video resumes 0.7 to 1.9 s after a seek. One sequential read stalled for 15 s, once; the cause is unknown and it was not reproduced |
 | 4 | Copying, replacing, renaming and deleting in Explorer, `verify`, `gc`, `takeover` | Done. On the real service, a 300 MB file left in 55 s and read back identical in 46 s; files renamed, moved, replaced, changed and deleted, and uploads interrupted by `unmount` that resumed at the next mount. Killing the process at each step of a write is tested with a local folder in place of Telegram |
-| 5 | Changing part of a large file without downloading all of it | To do |
+| 5 | Changing part of a large file without downloading all of it | Done with a local folder in place of Telegram: changing 5 bytes of a 700 MB file takes 54 ms and sends one block of three. Notepad, Word, Excel and VS Code change their files, also without a network. Not tried yet on the real service, nor with LibreOffice |
 
 ## Building
 

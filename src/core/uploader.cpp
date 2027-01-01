@@ -48,8 +48,9 @@ struct TemporaryFile {
 
 }  // namespace
 
-Uploader::Uploader(Index& index, std::mutex& mutex, BlockStore& data, MetaLog& meta, WriteOptions options, Events events)
-    : index_(index), index_mutex_(mutex), data_(data), meta_(meta), options_(std::move(options)), events_(std::move(events)) {
+Uploader::Uploader(Index& index, std::mutex& mutex, FrameCache& cache, BlockStore& data, MetaLog& meta, WriteOptions options,
+                   Events events)
+    : index_(index), index_mutex_(mutex), cache_(cache), data_(data), meta_(meta), options_(std::move(options)), events_(std::move(events)) {
     thread_ = std::thread([this] { run(); });
 }
 
@@ -149,6 +150,7 @@ bool Uploader::current(const StagedFile& staged) {
 void Uploader::send(const StagedFile& staged) {
     const auto local = options_.staging() / staged.file;
     std::optional<LocalFile> source;
+    File base;
     File previous;
     File file;
     std::map<std::uint32_t, BlockRef> known;
@@ -158,20 +160,52 @@ void Uploader::send(const StagedFile& staged) {
         const std::lock_guard lock(index_mutex_);
         if (!current(staged)) return;
         source.emplace(local, false);
+        base = index_.staged_base(staged.file);
         previous = index_.file(staged.ino).value_or(File{index_.file_id(staged.ino), 0, 0, {}});
         known = index_.staged_blocks(staged.ino);
         last_message = index_.last_message();
         name = index_.path(staged.ino).value().str();
     }
     file = {previous.file_id, previous.gen + 1, staged.size, {}};
+    const CachedFile sent(base);
     const auto same = [](const BlockRef& a, const BlockRef& b) { return a.data_size == b.data_size && a.frame_hashes == b.frame_hashes; };
 
     const auto block_payload = std::uint64_t{options_.frames_per_block} * FrameCodec::frame_payload;
     const auto block_count = static_cast<std::uint32_t>((file.size + block_payload - 1) / block_payload);
     std::uint64_t offset = 0;
     const auto next = [&](std::span<std::byte> frame) {
-        if (source->read(offset, frame) != frame.size()) throw Error(std::format("{}: staged file shortened", name));
-        offset += frame.size();
+        while (!frame.empty()) {
+            const auto part = staged.part(offset, offset + frame.size());
+            const auto piece = frame.first(static_cast<std::size_t>(part.end - offset));
+            if (!part.staged) sent.read(cache_, offset, piece);
+            else if (source->read(offset, piece) != piece.size()) throw Error(std::format("{}: staged file shortened", name));
+            frame = frame.subspan(piece.size());
+            offset = part.end;
+        }
+    };
+    // A block no program has touched is neither downloaded nor sent: this version uses the one already there. Its footer says
+    // which file it belongs to, and its position.
+    const auto untouched = [&](std::uint32_t i, std::uint64_t size) {
+        const auto begin = i * block_payload;
+        if (base.file_id != file.file_id || begin + size > staged.base_size || staged.staged_bytes(begin, begin + size) > 0) return false;
+        const auto position = sent.locate(begin);
+        if ((*position.block)->index != i || position.begin != begin || base.blocks[i].data_size != size) return false;
+        const std::lock_guard lock(index_mutex_);
+        return index_.has_block(base.blocks[i].uid);  // otherwise it may have been erased
+    };
+    // Requests together the frames missing from a block.
+    const auto prefetch = [&](std::uint64_t begin, std::uint64_t end) {
+        std::vector<std::pair<FrameCache::Block, std::uint32_t>> frames;
+        while (begin < end) {
+            const auto part = staged.part(begin, end);
+            while (!part.staged && begin < part.end) {
+                const auto position = sent.locate(begin);
+                frames.emplace_back(*position.block, position.frame);
+                begin = position.end;
+            }
+            begin = std::max(begin, part.end);
+        }
+        cache_.prefetch(frames, 0);
     };
     for (std::uint32_t i = 0; i < block_count; ++i) {
         {
@@ -180,6 +214,12 @@ void Uploader::send(const StagedFile& staged) {
         }
         flush();
         BlockRef block{random_id(), 0, std::min(file.size - i * block_payload, block_payload), {}};
+        if (untouched(i, block.data_size)) {
+            file.blocks.push_back(base.blocks[i]);
+            continue;
+        }
+        offset = i * block_payload;
+        prefetch(offset, offset + block.data_size);
         TemporaryFile temporary(options_.folder / "upload");
         block.frame_hashes = write_block(next, temporary.path,
                                          {file.file_id, static_cast<std::uint64_t>(file.gen), i, block_count, block.data_size});
@@ -203,6 +243,16 @@ void Uploader::send(const StagedFile& staged) {
             block.message_id = data_.put(block.uid, temporary.path).get();
             last_message = std::max(last_message, block.message_id);
             if (!remember()) return;
+            // What was just saved must open without a network. A large file copied here would push everything else out.
+            if (block_count == 1 || staged.base_size > 0) {
+                const auto cached = std::make_shared<CachedBlock>(block, file.file_id, i, file.size <= FrameCodec::frame_payload);
+                const LocalFile contents(temporary.path, false);
+                for (std::uint32_t f = 0; f < frame_count(block.data_size); ++f) {
+                    const auto at = std::uint64_t{f} * FrameCodec::frame_payload;
+                    Bytes bytes(static_cast<std::size_t>(std::min<std::uint64_t>(block.data_size - at, FrameCodec::frame_payload)));
+                    if (contents.read(at, bytes) == bytes.size()) cache_.add(cached, f, std::move(bytes));
+                }
+            }
             spdlog::info("{}: block {}/{} sent", name, i + 1, block_count);
         }
         file.blocks.push_back(std::move(block));
@@ -220,7 +270,7 @@ void Uploader::send(const StagedFile& staged) {
     }
     std::error_code ignored;  // a file left behind is deleted at the next start
     fs::remove(local, ignored);
-    options_.limit->used -= staged.size;
+    options_.limit->used -= staged.staged_bytes(0, staged.size);
 }
 
 }  // namespace tgdisk

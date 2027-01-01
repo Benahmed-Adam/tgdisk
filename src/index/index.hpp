@@ -47,6 +47,21 @@ struct StagedFile {
     std::uint64_t size = 0;
     std::int64_t mtime_ns = 0;
     std::int64_t ready_ns = 0;  // when it may be sent
+
+    // After a change to part of a file already sent, the first `base_size` bytes still come from the blocks of that version
+    // (Index::staged_base), except the frames whose bit is set in `frames`.
+    std::uint64_t base_size = 0;
+    Bytes frames;
+
+    struct Part {
+        bool staged;  // in the staging folder
+        std::uint64_t end;
+    };
+    // Where the bytes from `offset` are, up to `end` at most.
+    Part part(std::uint64_t offset, std::uint64_t end) const;
+    // How many bytes of this range are in the staging folder.
+    std::uint64_t staged_bytes(std::uint64_t begin, std::uint64_t end) const;
+    void add_frames(std::uint64_t begin, std::uint64_t end);
 };
 
 struct Head {
@@ -72,6 +87,7 @@ public:
     std::vector<std::pair<std::int64_t, File>> files();  // by ino, sent files only
     std::optional<TgPath> path(std::int64_t ino);
     std::set<BlockUid> block_uids();
+    bool has_block(const BlockUid& uid);
     std::uint64_t total_size();  // sum of the sizes of all files
     void check();                // throws Error if the database is damaged
 
@@ -95,13 +111,15 @@ public:
     std::optional<StagedFile> staged(const std::string& file);
     // First complete contents to send, or when the next ones will be (0: none). Files being written are left out.
     std::variant<StagedFile, std::int64_t> next_staged(std::int64_t now_ns, std::int64_t quiet_ns);
-    void stage(const StagedFile& file);
+    void stage(const StagedFile& file, const File& base = {});
+    File staged_base(const std::string& file);     // its identifier and its blocks only
+    void update_staged(const StagedFile& file);
     void complete_staged(const StagedFile& file);  // replaces the previous complete contents
     void unstage(const std::string& file);
     void move_staged(std::int64_t from, std::int64_t to);  // replaces those of `to`
     void set_staged_mtime(std::int64_t ino, std::int64_t mtime_ns);
     std::map<std::uint32_t, BlockRef> staged_blocks(std::int64_t ino);  // message_id 0: upload not confirmed
-    std::set<BlockUid> staged_block_uids();
+    std::set<BlockUid> staged_block_uids();  // those, and the ones of older versions still needed
     void stage_block(std::int64_t ino, std::uint32_t block_index, const BlockRef& block);
     void forget_staged_blocks(std::int64_t ino);
     MessageId last_message();  // most recent message known on DATA

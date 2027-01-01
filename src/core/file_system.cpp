@@ -23,10 +23,6 @@ constexpr int frames_before_prefetch = 3;
 constexpr std::uint32_t first_window = 4;
 constexpr std::uint64_t copied_at_once = 1 << 20;
 
-// shortcut: the first change to a file already sent downloads all of it, while the program waits. Milestone 5 will only
-// fetch the blocks touched, and lift this limit.
-constexpr std::uint64_t largest_download = 256ull << 20;
-
 // No exception may cross the disk driver.
 template <class Work>
 auto guard(Work work) -> decltype(work()) {
@@ -44,44 +40,25 @@ auto guard(Work work) -> decltype(work()) {
 
 }  // namespace
 
-// Frame holding a given byte. `begin` and `end` are counted from the start of the file.
-struct FileSystemCore::Position {
-    const FrameCache::Block* block;
-    std::uint32_t frame;
-    std::uint64_t begin;
-    std::uint64_t end;
-};
-
-// What the handles of a file share. Its contents are `local` if it is open, the blocks otherwise.
+// What the handles of a file share. `parts` tells which bytes are in `local`, and which in `sent`.
 struct FileSystemCore::Node {
     // Guarded by index_mutex_.
     std::int64_t ino = 0;  // 0 once deleted
     int handles = 0;
     int writers = 0;
     std::uint64_t replaced = 0;  // while `writing`, size the index still counts for this file
+    std::uint64_t room = 0;      // while `writing`, bytes counted in the staging
 
     // Written with both mutexes held, except `mtime_ns`.
     std::atomic<std::uint64_t> size = 0;
     std::atomic<bool> writing = false;  // `local` is not complete yet
     std::atomic<std::int64_t> mtime_ns = 0;
 
-    std::shared_mutex mutex;  // guards `local`
-    LocalFile local;
-    std::string local_name;
+    std::shared_mutex mutex;  // guards `local` and `parts`
+    LocalFile local;          // closed if the whole file is in `sent`
+    StagedFile parts;         // what goes to the index, except the size and the date, which are above
 
-    std::vector<FrameCache::Block> blocks;
-    std::vector<std::uint64_t> ends;  // end of each block within the file
-
-    std::uint64_t sent_size() const { return ends.empty() ? 0 : ends.back(); }
-
-    Position locate(std::uint64_t offset) const {
-        const auto i = static_cast<std::size_t>(std::ranges::upper_bound(ends, offset) - ends.begin());
-        const auto start = i == 0 ? 0 : ends[i - 1];
-        const auto frame_index = (offset - start) / FrameCodec::frame_payload;
-        const auto first = start + frame_index * FrameCodec::frame_payload;
-        return {&blocks[i], static_cast<std::uint32_t>(frame_index), first,
-                std::min(first + FrameCodec::frame_payload, ends[i])};
-    }
+    CachedFile sent;  // never changes
 };
 
 struct FileSystemCore::OpenFile {
@@ -140,21 +117,30 @@ void FileSystemCore::recover() {
         const auto path = index_.path(row.ino).value();
         const auto size = fs::exists(file) ? fs::file_size(file) : 0;
         if (row.complete && fs::exists(file)) {
-            write_->limit->used += size;
+            write_->limit->used += row.staged_bytes(0, row.size);
             continue;
         }
+        auto copy = row;
+        copy.complete = true;
+        copy.size = size;
+        copy.base_size = std::min(row.base_size, size);
+        copy.ready_ns = 0;
+        const auto room = copy.staged_bytes(0, size);  // nothing if no program had the time to write
         index_.transaction([&] {
+            const bool older = index_.sent(row.ino) || index_.staged(row.ino).size() > 1;
+            if (older && !row.complete && room > 0) {
+                // The previous version comes back, next to what was being written.
+                const auto kept = index_.free_path(path, true);
+                copy.ino = index_.add_unsent(kept, random_id(), row.mtime_ns);
+                index_.update_staged(copy);
+                write_->limit->used += room;
+                spdlog::warn("{} was being written during the stop: kept as {}", path.str(), kept.str());
+                return;
+            }
             index_.unstage(row.file);
-            const bool older = index_.sent(row.ino) || !index_.staged(row.ino).empty();
             if (!older) index_.remove_unsent(row.ino);
             if (row.complete) {
                 spdlog::error("{}: its contents are missing from {}", path.str(), utf8(staging));
-            } else if (older && size > 0) {
-                // The previous version comes back, next to what was being written.
-                const auto copy = index_.free_path(path, true);
-                index_.stage({row.file, index_.add_unsent(copy, random_id(), row.mtime_ns), true, size, row.mtime_ns, 0});
-                write_->limit->used += size;
-                spdlog::warn("{} was being written during the stop: kept as {}", path.str(), copy.str());
             } else {
                 spdlog::warn("{}: interrupted copy deleted", path.str());
             }
@@ -176,7 +162,7 @@ void FileSystemCore::refuse(const std::string& reason) {
 }
 
 void FileSystemCore::start(MetaLog& meta) {
-    uploader_.emplace(index_, index_mutex_, data_, meta, write_.value(),
+    uploader_.emplace(index_, index_mutex_, cache_, data_, meta, write_.value(),
                       Uploader::Events{[this, &meta] {
                                            const auto added = catch_up(index_, index_mutex_, meta);
                                            spdlog::info("{} operations received from META", added);
@@ -199,6 +185,11 @@ std::uint64_t FileSystemCore::used() {
     for (const auto& [ino, node] : nodes_)
         if (node->writing) sum += node->size - node->replaced;
     return sum;
+}
+
+// Bytes that contents take in the staging. The index only knows it once they are complete.
+std::uint64_t FileSystemCore::room(const StagedFile& staged) {
+    return staged.complete ? staged.staged_bytes(0, staged.size) : nodes_.at(staged.ino)->room;
 }
 
 // An entry of the index, with what is being written.
@@ -277,20 +268,16 @@ std::shared_ptr<FileSystemCore::Node> FileSystemCore::load(const Entry& entry) {
     for (const auto& staged : index_.staged(entry.ino)) {
         if (!staged.complete || !write_) continue;
         node->local = LocalFile(write_->staging() / staged.file, false);
-        node->local_name = staged.file;
+        node->parts = staged;
+        node->sent = CachedFile(index_.staged_base(staged.file));
+        if (node->sent.size() < staged.base_size) throw Error(entry.name + ": inconsistent size");
         return node;
     }
     auto content = index_.file(entry.ino);
     if (!content) throw Error(entry.name + ": version missing from the index");
-    std::uint64_t size = 0;
-    for (auto& block : content->blocks) {
-        size += block.data_size;
-        node->ends.push_back(size);
-        node->blocks.push_back(std::make_shared<CachedBlock>(
-            CachedBlock{std::move(block), content->file_id, static_cast<std::uint32_t>(node->blocks.size()),
-                        content->size <= FrameCodec::frame_payload}));
-    }
-    if (size != content->size) throw Error(entry.name + ": inconsistent size");
+    node->parts.base_size = content->size;
+    node->sent = CachedFile(std::move(*content));
+    if (node->sent.size() != node->parts.base_size) throw Error(entry.name + ": inconsistent size");
     return node;
 }
 
@@ -323,15 +310,15 @@ Result<Handle> FileSystemCore::create(const TgPath& path) {
         if (const auto error = check_parent(path)) return *error;
         if (index_.exists(path)) return Errc::exists;
         const auto node = std::make_shared<Node>();
-        node->local_name = hex(random_id()) + ".bin";
-        const auto file = write_->staging() / node->local_name;
+        node->parts.file = hex(random_id()) + ".bin";
+        const auto file = write_->staging() / node->parts.file;
         node->local = LocalFile(file, true);
         node->mtime_ns = now_ns();
         node->writing = true;
         try {
             index_.transaction([&] {
                 node->ino = index_.add_unsent(path, random_id(), node->mtime_ns);
-                index_.stage({node->local_name, node->ino, false, 0, node->mtime_ns, 0});
+                index_.stage({node->parts.file, node->ino, false, 0, node->mtime_ns, 0});
             });
         } catch (...) {
             std::error_code ignored;
@@ -355,18 +342,27 @@ Result<std::size_t> FileSystemCore::read(Handle handle, std::uint64_t offset, st
         const auto file = find(handle);
         if (!file) return Errc::bad_handle;
         auto& node = *file->node;
-        {
-            const std::shared_lock lock(node.mutex);
-            if (node.local) {
-                const auto left = node.size - std::min<std::uint64_t>(offset, node.size);
-                return node.local.read(offset, out.first(static_cast<std::size_t>(std::min<std::uint64_t>(out.size(), left))));
-            }
-        }
         std::size_t done = 0;
-        while (done < out.size() && offset < node.sent_size()) {
-            const auto position = node.locate(offset);
-            const auto content = frame(*file, position);
-            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(out.size() - done, position.end - offset));
+        while (done < out.size()) {
+            StagedFile::Part part{};
+            std::uint64_t needed = 0;
+            {
+                const std::shared_lock lock(node.mutex);
+                if (offset >= node.size) break;
+                part = node.parts.part(offset, offset + std::min<std::uint64_t>(out.size() - done, node.size - offset));
+                needed = node.parts.base_size;
+                if (part.staged) {
+                    const auto count = node.local.read(offset, out.subspan(done, static_cast<std::size_t>(part.end - offset)));
+                    if (count == 0) break;
+                    done += count;
+                    offset += count;
+                    continue;
+                }
+            }
+            // The download does not hold the lock: what was sent does not change.
+            const auto position = node.sent.locate(offset);
+            const auto content = frame(*file, position, needed);
+            const auto count = static_cast<std::size_t>(std::min(part.end, position.end) - offset);
             std::copy_n(content->begin() + static_cast<std::ptrdiff_t>(offset - position.begin), count,
                         out.begin() + static_cast<std::ptrdiff_t>(done));
             done += count;
@@ -376,59 +372,58 @@ Result<std::size_t> FileSystemCore::read(Handle handle, std::uint64_t offset, st
     });
 }
 
-// Makes `local` a copy that may be written to, with the first `kept` bytes of the file. The mutex of the node is held. What
-// was there before stays untouched: it comes back after a sudden stop, and may be on its way to Telegram.
+// Makes `local` a copy that may be written to, with the first `kept` bytes of the file. Those already sent stay where they
+// are, and nothing is downloaded. The mutex of the node is held. What was there before stays untouched: it comes back after a
+// sudden stop, and may be on its way to Telegram.
 // shortcut: a file closed then written to again is copied each time; keep the same copy until it starts being sent if
 // programs that append to large files are too slow.
 Status FileSystemCore::prepare(Node& node, std::uint64_t kept) {
+    std::uint64_t room = 0;
     {
         const Lock lock(index_mutex_);
         if (!writable_) return Errc::read_only;
         if (node.ino == 0) return Errc::not_found;
         if (node.writing) return std::nullopt;
-        if (!node.local && kept > largest_download) {
-            spdlog::error("{}: changing part of a file of more than {} MiB is not possible yet",
-                          index_.path(node.ino).value().str(), largest_download >> 20);
-            return Errc::not_supported;
-        }
+        room = node.parts.staged_bytes(0, kept);
         auto& limit = *write_->limit;
-        if (limit.used + kept > limit.max_bytes || fs::space(write_->staging()).available < limit.min_disk_free + kept)
+        if (limit.used + room > limit.max_bytes || fs::space(write_->staging()).available < limit.min_disk_free + room)
             return Errc::no_space;
-        limit.used += kept;
+        limit.used += room;
     }
-    const auto name = hex(random_id()) + ".bin";
-    const auto path = write_->staging() / name;
+    auto parts = node.parts;
+    parts.file = hex(random_id()) + ".bin";
+    parts.complete = false;
+    parts.size = kept;
+    parts.ready_ns = 0;
+    parts.base_size = std::min(parts.base_size, kept);
+    const auto path = write_->staging() / parts.file;
     try {
         LocalFile fresh(path, true);
-        if (node.local) {
-            Bytes buffer(static_cast<std::size_t>(std::min(kept, copied_at_once)));
-            for (std::uint64_t offset = 0; offset < kept; offset += buffer.size()) {
-                buffer.resize(static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), kept - offset)));
+        if (parts.base_size > 0) fresh.make_sparse();
+        fresh.resize(kept);
+        Bytes buffer;
+        for (std::uint64_t offset = 0; offset < kept;) {
+            const auto part = parts.part(offset, std::min(kept, offset + copied_at_once));
+            if (part.staged) {
+                buffer.resize(static_cast<std::size_t>(part.end - offset));
                 if (node.local.read(offset, buffer) != buffer.size()) throw Error("staged file shortened");
                 fresh.write(offset, buffer);
             }
-        } else {
-            std::vector<std::pair<FrameCache::Block, std::uint32_t>> frames;
-            for (std::uint64_t offset = 0; offset < kept; offset = node.locate(offset).end)
-                frames.emplace_back(*node.locate(offset).block, node.locate(offset).frame);
-            cache_.prefetch(frames, 0);
-            for (std::uint64_t offset = 0; offset < kept;) {
-                const auto position = node.locate(offset);
-                const auto content = cache_.read(*position.block, position.frame);
-                fresh.write(offset, View(*content).first(static_cast<std::size_t>(std::min(position.end, kept) - offset)));
-                offset = position.end;
-            }
+            offset = part.end;
         }
         const Lock lock(index_mutex_);
         if (node.ino == 0) throw Error("file deleted in the meantime");
-        index_.transaction([&] { index_.stage({name, node.ino, false, kept, node.mtime_ns, 0}); });
+        parts.ino = node.ino;
+        parts.mtime_ns = node.mtime_ns;
+        index_.transaction([&] { index_.stage(parts, parts.base_size > 0 ? node.sent.file() : File{}); });
         node.replaced = node.size;
+        node.room = room;
         node.size = kept;
         node.writing = true;
         node.local = std::move(fresh);
-        node.local_name = name;
+        node.parts = std::move(parts);
     } catch (...) {
-        write_->limit->used -= kept;
+        write_->limit->used -= room;
         std::error_code ignored;
         fs::remove(path, ignored);
         throw;
@@ -436,25 +431,51 @@ Status FileSystemCore::prepare(Node& node, std::uint64_t kept) {
     return std::nullopt;
 }
 
-// Reserves the room for a larger size. The mutex of the node is held.
-bool FileSystemCore::grow(Node& node, std::uint64_t size) {
+// Reserves the room for a larger size, and for `taken` bytes that so far are only in `sent`. The mutex of the node is held.
+bool FileSystemCore::grow(Node& node, std::uint64_t size, std::uint64_t taken) {
     const Lock lock(index_mutex_);
     const auto more = size - node.size;
     auto& limit = *write_->limit;
     if (size < node.size || node.ino == 0) return false;
     const auto total = used();
-    if (total > capacity_ || more > capacity_ - total || limit.used + more > limit.max_bytes) return false;
-    if (fs::space(write_->staging()).available < limit.min_disk_free + more) return false;
-    limit.used += more;
+    if (total > capacity_ || more > capacity_ - total || limit.used + more + taken > limit.max_bytes) return false;
+    if (fs::space(write_->staging()).available < limit.min_disk_free + more + taken) return false;
+    limit.used += more + taken;
+    node.room += more + taken;
     node.size = size;
     return true;
 }
 
+// Gives back what `parts` does not use with this size.
 void FileSystemCore::shrink(Node& node, std::uint64_t size) {
     const Lock lock(index_mutex_);
     if (node.ino == 0) return;  // deleted in the meantime, its room is already given back
-    write_->limit->used -= node.size - size;
+    const auto room = node.parts.staged_bytes(0, size);
+    write_->limit->used -= node.room - room;
+    node.room = room;
     node.size = size;
+}
+
+// Brings to `local` the bytes of this range that are only in `sent`. Until `parts` says so, nobody reads them there.
+void FileSystemCore::complete(Node& node, std::uint64_t begin, std::uint64_t end) {
+    Bytes buffer;
+    while (begin < end) {
+        const auto part = node.parts.part(begin, end);
+        if (!part.staged) {
+            buffer.resize(static_cast<std::size_t>(part.end - begin));
+            node.sent.read(cache_, begin, buffer);
+            node.local.write(begin, buffer);
+        }
+        begin = part.end;
+    }
+}
+
+// Changes `parts`, in the index first: after a sudden stop, it must still tell what was written.
+void FileSystemCore::keep_parts(Node& node, StagedFile parts) {
+    const Lock lock(index_mutex_);
+    parts.ino = node.ino;  // it may have replaced another file
+    if (node.ino != 0) index_.update_staged(parts);
+    node.parts = std::move(parts);
 }
 
 Result<std::size_t> FileSystemCore::write(Handle handle, std::optional<std::uint64_t> offset, View bytes, bool extend) {
@@ -470,9 +491,24 @@ Result<std::size_t> FileSystemCore::write(Handle handle, std::optional<std::uint
         if (const auto error = prepare(node, node.size)) return *error;
         const std::uint64_t before = node.size;
         if (start > std::numeric_limits<std::int64_t>::max() - bytes.size()) return Errc::no_space;
-        if (start + bytes.size() > before && !grow(node, start + bytes.size())) return Errc::no_space;
+        const auto end = start + bytes.size();
+        // Frames of the version already sent that this changes: from now on they are in `local`.
+        constexpr std::uint64_t payload = FrameCodec::frame_payload;
+        const auto last = std::min(node.parts.base_size, (end + payload - 1) / payload * payload);
+        const auto first = std::min(last, start / payload * payload);
+        const auto taken = start < last ? last - first - node.parts.staged_bytes(first, last) : 0;
+        if ((end > before || taken > 0) && !grow(node, std::max(before, end), taken)) return Errc::no_space;
         try {
+            if (taken > 0) {
+                complete(node, first, start);
+                complete(node, end, last);
+            }
             node.local.write(start, bytes);
+            if (taken > 0) {
+                auto parts = node.parts;
+                parts.add_frames(first, last);
+                keep_parts(node, std::move(parts));
+            }
         } catch (...) {
             shrink(node, before);
             throw;
@@ -491,12 +527,18 @@ Status FileSystemCore::resize(Handle handle, std::uint64_t size) {
         if (size == node.size) return std::nullopt;
         if (const auto error = prepare(node, std::min<std::uint64_t>(size, node.size))) return error;
         const std::uint64_t before = node.size;
-        if (size > before && !grow(node, size)) return Errc::no_space;
+        if (size > before && !grow(node, size, 0)) return Errc::no_space;
         try {
             node.local.resize(size);
         } catch (...) {
             shrink(node, std::min(before, size));
             throw;
+        }
+        if (size < node.parts.base_size) {
+            // What is beyond must not come back if the file grows again.
+            auto parts = node.parts;
+            parts.base_size = size;
+            keep_parts(node, std::move(parts));
         }
         if (size < before) shrink(node, size);
         node.mtime_ns = now_ns();
@@ -550,7 +592,13 @@ void FileSystemCore::finish(Node& node) {
         if (node.ino != 0) {
             previous = index_.staged(node.ino);
             const auto ready = now_ns() + std::chrono::nanoseconds(write_->quiet).count();
-            index_.transaction([&] { index_.complete_staged({node.local_name, node.ino, true, node.size, node.mtime_ns, ready}); });
+            auto done = node.parts;
+            done.ino = node.ino;
+            done.complete = true;
+            done.size = node.size;
+            done.mtime_ns = node.mtime_ns;
+            done.ready_ns = ready;
+            index_.transaction([&] { index_.complete_staged(done); });
             changed();
         }
         node.writing = false;
@@ -562,7 +610,7 @@ void FileSystemCore::finish(Node& node) {
         if (!file.complete) continue;
         std::error_code ignored;  // a file left behind is deleted at the next start
         fs::remove(write_->staging() / file.file, ignored);
-        write_->limit->used -= file.size;
+        write_->limit->used -= file.staged_bytes(0, file.size);
     }
 }
 
@@ -605,8 +653,7 @@ Status FileSystemCore::rename(const TgPath& from, const TgPath& to, bool replace
 
             if (target) {
                 for (auto& staged : index_.staged(target->ino)) {
-                    // Nothing else knows the size of contents being written.
-                    if (!staged.complete) staged.size = nodes_.at(target->ino)->size;
+                    staged.size = room(staged);  // all that is needed below
                     dropped.push_back(std::move(staged));
                 }
                 detach(target->ino);
@@ -666,7 +713,7 @@ Status FileSystemCore::remove(const TgPath& path) {
             if (const auto error = check_removal(path)) return error;
             const auto entry = index_.stat(path).value();
             for (auto& staged : index_.staged(entry.ino)) {
-                if (!staged.complete) staged.size = nodes_.at(entry.ino)->size;
+                staged.size = room(staged);  // all that is needed below
                 dropped.push_back(std::move(staged));
             }
             index_.transaction([&] {
@@ -718,7 +765,7 @@ FileSystemCore::Waiting FileSystemCore::waiting() {
         const Lock lock(index_mutex_);
         for (const auto& file : index_.staged()) {
             ++waiting.files;
-            waiting.bytes += file.complete ? file.size : 0;
+            waiting.bytes += file.complete ? room(file) : 0;
         }
         waiting.operations = index_.pending_count();
         waiting.problem = refusal_;
@@ -729,8 +776,8 @@ FileSystemCore::Waiting FileSystemCore::waiting() {
     return waiting;
 }
 
-// Returns a frame, and requests the next ones if the read is sequential.
-FrameCache::Frame FileSystemCore::frame(OpenFile& file, const Position& position) {
+// Returns a frame, and requests the next ones if the read is sequential. Those from `needed` are of no use any more.
+FrameCache::Frame FileSystemCore::frame(OpenFile& file, const CachedFile::Position& position, std::uint64_t needed) {
     std::uint32_t ahead = 0;
     bool jumped = false;
     {
@@ -752,8 +799,8 @@ FrameCache::Frame FileSystemCore::frame(OpenFile& file, const Position& position
     if (jumped) cache_.cancel(file.handle);
     if (ahead > 0) {
         std::vector<std::pair<FrameCache::Block, std::uint32_t>> frames;
-        for (auto next = position.end; frames.size() < ahead && next < file.node->sent_size();) {
-            const auto following = file.node->locate(next);
+        for (auto next = position.end; frames.size() < ahead && next < needed;) {
+            const auto following = file.node->sent.locate(next);
             frames.emplace_back(*following.block, following.frame);
             next = following.end;
         }

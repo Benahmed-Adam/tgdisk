@@ -65,7 +65,8 @@ void record_file(Index& index, const TgPath& path, const File& file, std::int64_
            std::format(R"(,"mtime_ns":{},"file_id":"{}","gen":{},"size":{},"blocks":[{}])", mtime_ns, hex(file.file_id),
                        file.gen, file.size, blocks),
            writer);
-    for (const auto& block : file.blocks) index.set_frame_hashes(block.uid, block.frame_hashes);
+    for (const auto& block : file.blocks)
+        if (!block.frame_hashes.empty()) index.set_frame_hashes(block.uid, block.frame_hashes);
 }
 
 void commit_file(Index& index, const TgPath& path, const File& file, std::int64_t mtime_ns, const Id& writer) {
@@ -145,7 +146,8 @@ void keep_unsent(Index& old, Index& fresh) {
             if (!inodes.contains(staged.ino)) {
                 const auto base = old.file(staged.ino);
                 const auto same = std::ranges::find_if(files, [&](const auto& file) {
-                    return base && file.second.file_id == base->file_id && file.second.gen == base->gen;
+                    return base && file.second.file_id == base->file_id && file.second.gen == base->gen &&
+                           std::ranges::equal(file.second.blocks, base->blocks, {}, &BlockRef::uid, &BlockRef::uid);
                 });
                 // Changed elsewhere in the meantime: both versions are kept.
                 inodes[staged.ino] = same != files.end()
@@ -153,7 +155,7 @@ void keep_unsent(Index& old, Index& fresh) {
                                          : fresh.add_unsent(fresh.free_path(path, base.has_value()), random_id(), staged.mtime_ns);
             }
             staged.ino = inodes[staged.ino];
-            fresh.stage(staged);
+            fresh.stage(staged, old.staged_base(staged.file));
             spdlog::info("{} is still waiting to be sent, as {}", path.str(), fresh.path(staged.ino).value().str());
         }
     });

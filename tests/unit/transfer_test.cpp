@@ -305,6 +305,24 @@ TEST_CASE("an index written by version 1 is updated with its contents") {
     CHECK(index.expired_blocks(now_ns() + 60'000'000'000).size() == 1);
 }
 
+TEST_CASE("an index written by version 2 keeps what was waiting to be sent") {
+    const Folder folder;
+    const auto file = folder.path / "index.db";
+    {
+        const auto db = open_database(file);
+        execute(db.get(), migrations[0]);
+        execute(db.get(), migrations[1]);
+        execute(db.get(), R"(
+            PRAGMA user_version = 2;
+            INSERT INTO inodes VALUES (2, 1, 'a.txt', 'a.txt', 2, 0, 5, 6, x'00112233445566778899aabbccddeeff', NULL);
+            INSERT INTO staged VALUES ('x.bin', 2, 1, 3000000, 7, 8);)");
+    }
+    Index index(file);
+    const auto staged = index.staged().at(0);
+    CHECK(staged.staged_bytes(0, staged.size) == 3'000'000);  // all of it is in the staging
+    CHECK(index.staged_base("x.bin").blocks.empty());
+}
+
 TEST_CASE("an index written by a newer version is refused") {
     const Folder channels;
     Machine machine(channels);
