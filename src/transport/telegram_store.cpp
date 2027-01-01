@@ -207,16 +207,17 @@ struct TelegramClient::Session {
         }
     }
 
+    static td_api::object_ptr<td_api::inputMessageDocument> document(const fs::path& file, const std::string& text) {
+        return td_api::make_object<td_api::inputMessageDocument>(
+            td_api::make_object<td_api::inputDocument>(td_api::make_object<td_api::inputFileLocal>(utf8(file)), nullptr, true),
+            td_api::make_object<td_api::formattedText>(text, std::vector<td_api::object_ptr<td_api::textEntity>>()));
+    }
+
     // Sends a document and waits for the server to accept it. Returns the final identifier of the message.
     MessageId send(std::int64_t chat, const fs::path& file, const std::string& text) {
         auto id = call<td_api::message>([&] {
                       return td_api::make_object<td_api::sendMessage>(
-                          chat, nullptr, nullptr, nullptr, nullptr,
-                          td_api::make_object<td_api::inputMessageDocument>(
-                              td_api::make_object<td_api::inputDocument>(
-                                  td_api::make_object<td_api::inputFileLocal>(utf8(file)), nullptr, true),
-                              td_api::make_object<td_api::formattedText>(
-                                  text, std::vector<td_api::object_ptr<td_api::textEntity>>())));
+                          chat, nullptr, nullptr, nullptr, nullptr, document(file, text));
                   })->id_;
         for (;;) {
             Lock lock(mutex);
@@ -673,6 +674,22 @@ Task<std::string> TelegramMetaLog::first() {
     return defer([this] {
         const auto ids = messages(std::numeric_limits<std::size_t>::max());
         return ids.empty() ? std::string() : segment(ids.back());
+    });
+}
+
+Task<void> TelegramMetaLog::replace_first(const std::string& name, const std::string& segment) {
+    return defer([=, this] {
+        const auto ids = messages(std::numeric_limits<std::size_t>::max());
+        if (ids.empty()) throw Error("the journal is empty");
+        auto& session = *client_->session_;
+        const auto file = session.cache / name;
+        write_file(file, segment);
+        // The message is edited, and keeps its place. TDLib answers once the server has accepted the new document.
+        session.call<td_api::message>([&] {
+            return td_api::make_object<td_api::editMessageMedia>(chat_id_, ids.back(), nullptr,
+                                                                 session.document(file, std::string(caption_prefix) + name));
+        });
+        fs::remove(file);
     });
 }
 

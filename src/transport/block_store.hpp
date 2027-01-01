@@ -66,6 +66,8 @@ public:
     virtual Task<std::vector<std::string>> segments(std::size_t limit = std::numeric_limits<std::size_t>::max()) = 0;
     // The oldest segment, empty if there is none. That of an encrypted disk is its key record.
     virtual Task<std::string> first() = 0;
+    // Puts `segment` in its place, all at once: an interruption leaves the old one or the new one.
+    virtual Task<void> replace_first(const std::string& name, const std::string& segment) = 0;
 };
 
 }  // namespace tgdisk

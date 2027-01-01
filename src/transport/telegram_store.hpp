@@ -71,6 +71,7 @@ public:
     Task<void> append(const std::string& name, const std::string& segment) override;
     Task<std::vector<std::string>> segments(std::size_t limit) override;
     Task<std::string> first() override;
+    Task<void> replace_first(const std::string& name, const std::string& segment) override;
 
 private:
     std::vector<MessageId> messages(std::size_t limit);  // most recent first

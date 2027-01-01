@@ -219,6 +219,17 @@ private:
                 const auto& file = static_cast<const td_api::inputFileLocal&>(*content.document_->document_);
                 return upload({request.chat_id_, 0, file.path_, content.caption_->text_});
             }
+            case td_api::editMessageMedia::ID: {
+                const auto& request = static_cast<td_api::editMessageMedia&>(function);
+                const auto& content = static_cast<const td_api::inputMessageDocument&>(*request.input_message_content_);
+                for (auto& message : channels.at(request.chat_id_).messages) {
+                    if (message.id != request.message_id_) continue;
+                    message.caption = content.caption_->text_;
+                    message.content = read_file(static_cast<const td_api::inputFileLocal&>(*content.document_->document_).path_);
+                    return describe(message);
+                }
+                return error("Message not found");
+            }
             case td_api::resendMessages::ID: {
                 auto messages = make_object<td_api::messages>();
                 for (const auto id : static_cast<td_api::resendMessages&>(function).message_ids_) {
@@ -489,6 +500,16 @@ TEST_CASE("Telegram: the META segments come back in order") {
     CHECK(segments.back() == "40");
     CHECK(meta.first().get() == "1");
     CHECK(meta.segments(2).get() == std::vector<std::string>{"39", "40"});
+
+    // The first one is replaced where it is, even after an imposed wait.
+    server.failures = {{td_api::editMessageMedia::ID, 429, flood_wait}};
+    meta.replace_first("000000000000-key.jsonl", "new").get();
+    CHECK(meta.first().get() == "new");
+    CHECK(meta.segments(1000).get().size() == 40);
+    CHECK(meta.segments(39).get().front() == "2");
+    server.failures = {{td_api::editMessageMedia::ID, 400, "Message can't be edited"}};
+    CHECK_THROWS_WITH(meta.replace_first("000000000000-key.jsonl", "refused").get(), ContainsSubstring("can't be edited"));
+    CHECK(meta.first().get() == "new");
 }
 
 namespace {

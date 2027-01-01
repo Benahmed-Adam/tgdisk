@@ -596,8 +596,8 @@ void create_disk() {
     std::vector<std::string> arguments{"create", disk.name, "--size", exact_size(disk.size), "--letter", disk.letter};
     Secret secret{std::format("Passphrase of \"{}\"", disk.name),
                   "Each computer asks for it once. Choose several words that nobody would guess: whoever has the Telegram account can "
-                  "try as many as they like.\n\nThe passphrase cannot be changed. If you lose it, and the recovery code shown next, the "
-                  "files are lost.\n\nIf the disk already exists on the account, type its passphrase to bring it back.", {}};
+                  "try as many as they like.\n\nIf you lose both the passphrase and the recovery code shown next, the files are lost."
+                  "\n\nIf the disk already exists on the account, type its passphrase to bring it back.", {}};
     if (disk.encrypted) {
         if (!ask_secret(DIALOG_PASSPHRASE, secret)) return;
         arguments.push_back("--encrypt");

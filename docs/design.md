@@ -273,6 +273,7 @@ The installer offers to start tgdisk when the user signs in, with a shortcut in 
 | `tgdisk login` | Logs the dedicated account in, and adds the disks it already has | 1 |
 | `tgdisk create`, `set`, `disks`, `delete` | Creates, changes, lists and deletes the disks | |
 | `tgdisk unlock` | Asks again for the passphrase of an encrypted disk whose key is no longer on this computer | |
+| `tgdisk passphrase` | Changes the passphrase of an encrypted disk | |
 | `tgdisk put`, `get`, `ls` | Uploads, downloads and lists, without mounting | 1 |
 | `tgdisk rebuild` | Rebuilds the index from META | 1 |
 | `tgdisk bench` | Measures throughput and seek latency | 2 |
@@ -308,6 +309,7 @@ Each disk has a random 256-bit key. Every other key is derived from it with keye
 - `block_uid` is part of the key and comes from the sealed journal: a block put in the place of another is refused.
 - The design first planned XChaCha20-Poly1305 with a tag inside each frame. The keys used once make its long nonce useless, AES is several times faster on the processors that have instructions for it, and frames of 1 MiB exactly keep every position unchanged. OpenSSL, already there for TDLib, provides it.
 - The key record holds the key, sealed by another one that Argon2id (256 MiB, 3 passes) derives from the passphrase. The recovery code is the key itself, with a checksum. So that the daemon can start alone, each computer keeps the key in `disks/<name>/key`, encrypted by Windows for the user (DPAPI).
+- Changing the passphrase locks the same key again and edits the first message of META, which keeps its place. Telegram replaces it all at once: after an interruption, either the old passphrase or the new one opens the disk. The blocks, the journal, the recovery code and the keys saved on the computers do not change, so a person who already has the key keeps it.
 - What stays visible: the name and size of the disk, the number, size and date of the blocks and segments.
 - What stays possible for a person who controls the channels: erasing, and hiding the last operations from a computer that did not know them yet.
 - The index, the cache and the staging are not encrypted on the computer.

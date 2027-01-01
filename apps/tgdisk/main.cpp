@@ -81,17 +81,23 @@ Stores open_stores(const Context& context, const DiskConfig& disk, const std::sh
     return stores;
 }
 
-// Locks a new disk. Its channels must be empty.
-void create_key(const Context& context, const DiskConfig& disk, MetaLog& meta) {
+constexpr auto key_segment = "000000000000-key.jsonl";
+
+std::string choose_passphrase(const DiskConfig& disk) {
     std::cerr << std::format("The passphrase of \"{}\" will be asked once on each computer. Choose several words that nobody would guess:\n"
                              "whoever has the Telegram account can try as many as they like.\n", disk.name);
     std::string passphrase;
     for (;;) {
         passphrase = ask(std::format("Passphrase, at least {} characters", shortest_passphrase), true);
         if (!long_enough(passphrase)) std::cerr << "Too short.\n";
-        else if (ask("The same again", true) == passphrase) break;
+        else if (ask("The same again", true) == passphrase) return passphrase;
         else std::cerr << "They are different.\n";
     }
+}
+
+// Locks a new disk. Its channels must be empty.
+void create_key(const Context& context, const DiskConfig& disk, MetaLog& meta) {
+    const auto passphrase = choose_passphrase(disk);
     const auto key = random_key();
     const auto record = key_record(key, passphrase);
     // Before anything is stored: after an interruption, the passphrase is enough to go on.
@@ -99,7 +105,7 @@ void create_key(const Context& context, const DiskConfig& disk, MetaLog& meta) {
                              "Write it down, away from this computer. Without the passphrase and without this code, the files are lost.\n\n",
                              disk.name, recovery_code(key))
               << std::flush;
-    meta.append("000000000000-key.jsonl", record).get();
+    meta.append(key_segment, record).get();
     if (meta.first().get() != record) throw Error("another computer is creating the same disk: try again");
     save_key(context.folder(disk), key);
 }
@@ -118,6 +124,14 @@ void fetch_key(const Context& context, const DiskConfig& disk, const std::string
         if (!key) std::cerr << "It does not open this disk.\n";
     }
     save_key(context.folder(disk), *key);
+}
+
+// The key stays the same, and so do the blocks, the recovery code and what the other computers saved.
+void change_passphrase(const Context& context, const DiskConfig& disk, MetaLog& meta) {
+    const auto record = key_record(saved_key(context.folder(disk)).value(), choose_passphrase(disk));
+    meta.replace_first(key_segment, record).get();
+    if (meta.first().get() != record) throw Error("another computer is changing the same passphrase: try again");
+    std::cout << std::format("\nPassphrase of \"{}\" changed. Its recovery code is still the same.\n", disk.name);
 }
 
 void check_size(std::uint64_t size, const fs::path& index_file) {
@@ -366,6 +380,8 @@ int main(int argc, char** argv) {
     remove->add_option("name", chosen)->required();
     auto* unlock = app.add_subcommand("unlock", "Asks again for the passphrase of an encrypted disk, when its key is no longer here");
     unlock->add_option("name", chosen, "Name of the disk, needed when there are several");
+    auto* passphrase = app.add_subcommand("passphrase", "Changes the passphrase of an encrypted disk");
+    passphrase->add_option("name", chosen, "Name of the disk, needed when there are several");
     auto* disks = app.add_subcommand("disks", "Lists the disks");
     auto* mount_disks = app.add_subcommand("mount", "Mounts all the disks");
     auto* unmount = app.add_subcommand("unmount", "Unmounts all the disks");
@@ -461,11 +477,13 @@ int main(int argc, char** argv) {
             delete_disk(context, target);
             return 0;
         }
-        if (*unlock) {
-            const auto record = open_channels(context, target).meta->first().get();
+        if (*unlock || *passphrase) {
+            const auto channels = open_channels(context, target);
+            const auto record = channels.meta->first().get();
             if (!is_key_record(record)) throw Error(std::format("the disk \"{}\" is not encrypted", target.name));
             fetch_key(context, target, record);
-            std::cout << std::format("Disk \"{}\" unlocked.\n", target.name);
+            if (*passphrase) change_passphrase(context, target, *channels.meta);
+            else std::cout << std::format("Disk \"{}\" unlocked.\n", target.name);
             return 0;
         }
         const auto index_file = context.folder(target) / "index.db";
