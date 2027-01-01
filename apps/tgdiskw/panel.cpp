@@ -6,7 +6,7 @@
 namespace tgdisk {
 
 Status parse_status(const std::string& text) {
-    constexpr std::string_view connection = "Telegram: ", waiting = "waiting to be sent: ", not_mounted = "not mounted, ",
+    constexpr std::string_view connection = "Telegram: ", cache = "Cache: ", takeover = "run \"tgdisk takeover\" here", waiting = "waiting to be sent: ", not_mounted = "not mounted, ",
                                used = " used of ", read_only = ", read-only";
     Status status;
     DiskStatus* disk = nullptr;
@@ -18,8 +18,13 @@ Status parse_status(const std::string& text) {
             status.connection = line.substr(connection.size());
         } else if (line.starts_with("    ") && disk) {
             line.remove_prefix(4);
+            auto problem = std::string(line);
+            if (const auto at = problem.find(takeover); at != problem.npos) {
+                disk->other_writer = true;
+                problem.replace(at, takeover.size(), "choose \"Take over\"");  // its button in the window
+            }
             if (line.starts_with(waiting)) disk->waiting = line.substr(waiting.size());
-            else disk->problem += (disk->problem.empty() ? "" : "\n") + std::string(line);
+            else disk->problem += (disk->problem.empty() ? "" : "\n") + problem;
         } else if (line.size() > 4 && line.substr(1, 3) == ":  ") {
             disk = &status.disks[std::string(line.substr(0, 2))];
             // A disk name has no colon.
@@ -33,7 +38,8 @@ Status parse_status(const std::string& text) {
             }
         } else {
             disk = nullptr;
-            if (!line.starts_with("Cache: ")) status.others += std::string(line) + '\n';
+            if (line.starts_with(cache)) status.cache = line.substr(cache.size());
+            else status.others += std::string(line) + '\n';
         }
     }
     return status;

@@ -26,6 +26,7 @@
 #define ID_MOUNT 1015
 #define ID_LOGIN 1016
 #define ID_RESTORE 1017
+#define ID_TAKEOVER 1018
 
 #define ID_NAME 1020
 #define ID_SIZE 1021
