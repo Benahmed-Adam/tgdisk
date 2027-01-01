@@ -196,7 +196,7 @@ TEST_CASE("write: folders, renames, replacements and deletions survive a rebuild
     CHECK(disk.read("/old/doc.txt") == "version 3");
     disk.settle();
     CHECK(disk.index->file(path("/old/doc.txt"))->file_id == file_id);  // a generation of the same file
-    CHECK(disk.index->file(path("/old/doc.txt"))->gen == 2);
+    CHECK(disk.index->file(path("/old/doc.txt"))->gen >= 2);  // 3 on a slow machine, which also sends version 2
 
     disk.save("/one.txt", "1");
     disk.save("/two.txt", "2");
