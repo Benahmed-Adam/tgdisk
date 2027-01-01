@@ -64,6 +64,16 @@ struct StagedFile {
     void add_frames(std::uint64_t begin, std::uint64_t end);
 };
 
+// File out of the tree, whose contents are still on DATA.
+struct DeletedFile {
+    TgPath path;
+    std::int64_t time_ns = 0;  // when it was deleted
+    std::int64_t mtime_ns = 0;
+    Id file_id{};
+    std::int64_t gen = 0;
+    std::uint64_t size = 0;
+};
+
 struct Head {
     std::int64_t seq = 0;
     std::string hash;  // "prev" of the next record
@@ -85,6 +95,9 @@ public:
     std::optional<File> file(const TgPath& path);
     std::optional<File> file(std::int64_t ino);
     std::vector<std::pair<std::int64_t, File>> files();  // by ino, sent files only
+    File generation(const Id& file_id, std::int64_t gen);
+    // Most recent first, and only the last one deleted at each path. Empty files are left out: nothing of them is kept.
+    std::vector<DeletedFile> deleted();
     std::optional<TgPath> path(std::int64_t ino);
     std::set<BlockUid> block_uids();
     bool has_block(const BlockUid& uid);

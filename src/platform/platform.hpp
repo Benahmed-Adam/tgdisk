@@ -83,6 +83,8 @@ std::string read_line(bool secret);
 
 std::string utf8(const std::filesystem::path& path);
 std::int64_t mtime_ns(const std::filesystem::path& file);
+// "2027-01-31 18:05", in the time zone of this computer.
+std::string local_time(std::int64_t time_ns);
 
 std::string read_file(const std::filesystem::path& file);
 // Goes through a renamed temporary file: a crash never leaves a truncated file.

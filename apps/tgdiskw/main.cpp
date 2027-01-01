@@ -283,6 +283,7 @@ void update_buttons() {
                                            {ID_CHANGE, idle && disk},
                                            {ID_DELETE, idle && disk},
                                            {ID_CLEAN, idle && disk},
+                                           {ID_RESTORE, idle && disk},
                                            {ID_LOGIN, idle},
                                            {ID_OPEN, idle && status && status->mounted},
                                            {ID_MOUNT, idle && !shown.config.disks.empty()}};
@@ -566,6 +567,87 @@ void clean(const DiskConfig& disk) {
     start(change_job(std::format("Cleaning \"{}\"", disk.name), {"gc", "--disk", disk.name}, "", Remount::as_before, true));
 }
 
+struct Choice {
+    std::string disk;
+    std::vector<DeletedFile> files;
+    std::string paths;  // chosen, one per line
+};
+
+INT_PTR CALLBACK restore_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* choice = reinterpret_cast<Choice*>(GetWindowLongPtrW(box, DWLP_USER));
+    const auto list = GetDlgItem(box, ID_LIST);
+    if (message == WM_INITDIALOG) {
+        choice = reinterpret_cast<Choice*>(lparam);
+        SetWindowTextW(box, wide(std::format("Restore files of \"{}\"", choice->disk)).c_str());
+        SetDlgItemTextW(box, ID_DETAILS,
+                        wide("Files come back where they were, without being sent again. If another file took the place of one of "
+                             "them, both are kept." + unmount_notice()).c_str());
+        ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        RECT area;
+        GetClientRect(list, &area);
+        const int width = area.right - GetSystemMetrics(SM_CXVSCROLL);
+        const std::pair<const wchar_t*, int> columns[] = {{L"Deleted", 24}, {L"Size", 14}, {L"File", 62}};
+        for (int i = 0; i < 3; ++i) {
+            LVCOLUMNW column{};
+            column.mask = LVCF_TEXT | LVCF_WIDTH;
+            column.pszText = const_cast<wchar_t*>(columns[i].first);
+            column.cx = width * columns[i].second / 100;
+            ListView_InsertColumn(list, i, &column);
+        }
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+        for (int i = 0; i < static_cast<int>(choice->files.size()); ++i) {
+            const auto& file = choice->files[i];
+            std::wstring texts[] = {wide(local_time(file.time_ns)), wide(size_text(file.size)), wide(file.path.str())};
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.iItem = i;
+            item.pszText = texts[0].data();
+            ListView_InsertItem(list, &item);
+            for (int column = 1; column < 3; ++column) ListView_SetItemText(list, i, column, texts[column].data());
+        }
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        SetWindowLongPtrW(box, DWLP_USER, lparam);
+        return TRUE;
+    }
+    if (message == WM_NOTIFY && choice) {
+        const auto& event = *reinterpret_cast<const NMHDR*>(lparam);
+        if (event.idFrom == ID_LIST && event.code == LVN_ITEMCHANGED)
+            EnableWindow(GetDlgItem(box, IDOK), ListView_GetSelectedCount(list) > 0);
+        return FALSE;
+    }
+    if (message != WM_COMMAND) return FALSE;
+    if (LOWORD(wparam) == ID_ALL) {
+        ListView_SetItemState(list, -1, LVIS_SELECTED, LVIS_SELECTED);
+        SetFocus(list);
+    }
+    if (LOWORD(wparam) == IDOK)
+        for (int row = -1; (row = ListView_GetNextItem(list, row, LVNI_SELECTED)) >= 0;)
+            choice->paths += choice->files[row].path.str() + '\n';
+    if (LOWORD(wparam) == IDOK || LOWORD(wparam) == IDCANCEL) EndDialog(box, LOWORD(wparam));
+    return TRUE;
+}
+
+void restore_files(const DiskConfig& disk) {
+    Choice choice{disk.name, {}, {}};
+    try {
+        const auto file = shown.config.data_dir / "disks" / fs::path(disk.name) / "index.db";
+        if (fs::exists(file)) choice.files = Index(file).deleted();
+    } catch (const std::exception& error) {
+        dialog("The deleted files cannot be read", error.what(), nullptr, TD_ERROR_ICON);
+        return;
+    }
+    if (choice.files.empty()) {
+        dialog(std::format("No deleted file to restore on \"{}\"", disk.name),
+               "Deleted files can come back until the space they take is freed up.", nullptr, TD_INFORMATION_ICON);
+        return;
+    }
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(DIALOG_RESTORE), window, restore_procedure,
+                        reinterpret_cast<LPARAM>(&choice)) != IDOK)
+        return;
+    start(change_job(std::format("Restoring files of \"{}\"", disk.name), {"restore", "--disk", disk.name, "-"}, choice.paths,
+                     Remount::as_before, true));
+}
+
 void mount() { start({"Mounting the disks", [] { return run_command({"mount"}, ""); }}); }
 
 void mount_or_unmount() {
@@ -631,6 +713,7 @@ void command(int id) {
         case ID_CHANGE: return change(*disk);
         case ID_DELETE: return delete_disk(*disk);
         case ID_CLEAN: return clean(*disk);
+        case ID_RESTORE: return restore_files(*disk);
     }
 }
 

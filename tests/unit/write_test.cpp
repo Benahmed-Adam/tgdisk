@@ -5,6 +5,7 @@
 #include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <future>
+#include <set>
 #include <thread>
 
 #include "core/file_system.hpp"
@@ -546,6 +547,85 @@ TEST_CASE("gc erases what is old enough and nothing else, verify sees what is mi
     CHECK(verify(rebuilt, machine.data, true) == 1);
     machine.data.remove(std::vector{last.id}).get();
     CHECK(verify(rebuilt, machine.data, false) == 1);
+}
+
+TEST_CASE("deleted files come back without being sent again, until gc") {
+    const Folder channels;
+    Machine machine(channels);
+    const auto big = random_content(block + 5);
+    machine.put(big, "/Films/big.bin");
+    machine.put("first", "/Films/a.txt");
+    machine.put("second", "/Films/a.txt");
+    machine.put("target", "/target.txt");
+    machine.put("moved", "/moved.txt");
+    machine.put("", "/empty.txt");
+    machine.put("alive", "/alive.txt");
+    const auto mtime = Index(machine.index_file).stat(TgPath::parse("/Films/big.bin"))->mtime_ns;
+    {
+        Disk disk(machine, channels);
+        for (const auto* name : {"/Films/big.bin", "/Films/a.txt", "/Films", "/empty.txt"})
+            REQUIRE_FALSE(disk.core->remove(Disk::path(name)));
+        REQUIRE_FALSE(disk.core->rename(Disk::path("/moved.txt"), Disk::path("/target.txt"), true));
+        disk.settle();
+    }
+    const auto sent = machine.sent();
+    const auto deleted = [&] {
+        std::set<std::string> paths;
+        for (const auto& file : Index(machine.index_file).deleted()) paths.insert(file.path.str());
+        return paths;
+    };
+    const auto restore = [&](std::vector<std::string> names) {
+        std::vector<TgPath> paths;
+        for (const auto& name : names) paths.push_back(TgPath::parse(name));
+        Index index(machine.index_file);
+        return tgdisk::restore(index, machine.meta, paths, machine.writer, machine.capacity);
+    };
+    const std::set<std::string> all{"/Films/a.txt", "/Films/big.bin", "/target.txt"};
+    CHECK(deleted() == all);
+    machine.rebuild();  // on another computer too
+    CHECK(deleted() == all);
+
+    SECTION("a folder, and its files only once") {
+        CHECK(restore({"/films", "/FILMS/big.bin"}) == 2);
+        CHECK(deleted() == std::set<std::string>{"/target.txt"});
+        CHECK(Index(machine.index_file).stat(TgPath::parse("/Films/big.bin"))->mtime_ns == mtime);
+        CHECK(machine.sent() == sent);
+        std::this_thread::sleep_for(1100ms);  // the dates of the messages are in seconds
+        {
+            Index index(machine.index_file);
+            CHECK(collect_garbage(index, machine.data, machine.meta, machine.writer, 0, false).expired == 2);
+            CHECK(verify(index, machine.data, true) == 0);
+        }
+        CHECK(deleted().empty());
+        machine.rebuild();
+        CHECK((machine.get("/Films/big.bin") == big));
+        CHECK(machine.get("/Films/a.txt") == "second");
+        CHECK_THROWS_WITH(restore({"/target.txt"}), ContainsSubstring("no deleted file"));
+        machine.put("third", "/Films/a.txt");  // restored files are ordinary files
+        CHECK(machine.get("/Films/a.txt") == "third");
+    }
+    SECTION("nothing is overwritten") {
+        CHECK(restore({"/"}) == 2);  // the path of the third one is taken
+        CHECK(restore({"/target.txt"}) == 1);
+        CHECK(machine.get("/target.txt") == "moved");
+        CHECK(machine.get("/target (recovered).txt") == "target");
+        CHECK(machine.get("/alive.txt") == "alive");
+    }
+    SECTION("a file took the place of the folder") {
+        machine.put("file", "/Films");
+        CHECK(restore({"/Films/a.txt"}) == 1);
+        CHECK(machine.get("/a (recovered).txt") == "second");
+        CHECK(machine.get("/Films") == "file");
+    }
+    SECTION("all or nothing") {
+        CHECK_THROWS_WITH(restore({"/Films/a.txt", "/missing"}), ContainsSubstring("/missing: no deleted file"));
+        machine.capacity = block;
+        CHECK_THROWS_WITH(restore({"/Films"}), ContainsSubstring("not enough room"));
+        machine.capacity = 1ull << 40;
+        machine.writer = random_id();
+        CHECK_THROWS_WITH(restore({"/Films"}), ContainsSubstring("takeover"));
+        CHECK(deleted() == all);
+    }
 }
 
 namespace {

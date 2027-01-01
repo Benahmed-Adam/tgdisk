@@ -53,7 +53,7 @@ tgdisk delete Documents                         # for good, with all its files: 
 
 tgdisk stays next to the clock, often among the hidden icons, behind the `^` of the taskbar. Click its icon to open the window, or right-click it to open, mount or unmount the disks. The icon is gray while no disk is mounted, and it warns you when a disk has a problem.
 
-- The window creates, changes and deletes disks, and frees up the space of deleted files. It shows what is not on Telegram yet.
+- The window creates, changes and deletes disks, brings back deleted files, and frees up the space they take. It shows what is not on Telegram yet.
 - It runs the `tgdisk` command for you: use either one, or both.
 - Changing a disk unmounts them all for a moment. Close the files open on them first.
 - Closing the window leaves the icon. "Exit", in the menu of the icon, leaves the disks mounted.
@@ -67,6 +67,8 @@ tgdisk ls /Trips --disk Videos
 tgdisk get /Trips/holiday.mp4 copy.mp4 --disk Videos
 tgdisk rebuild --disk Videos                    # lost index, or files sent from another computer
 tgdisk verify --disk Videos                     # are all the files complete on Telegram? --deep also downloads and checks them
+tgdisk restore --disk Videos                    # lists the deleted files that can come back
+tgdisk restore /Trips/holiday.mp4 --disk Videos # brings back a file, or a folder; / for everything
 tgdisk gc --disk Videos --dry-run               # what deleted or replaced more than 7 days ago can be erased from Telegram
 tgdisk takeover --disk Videos                   # lets this computer write to a disk last used on another one
 tgdisk bench /Trips/holiday.mp4 --disk Videos   # throughput and seek latency, on a file of at least 100 MB
@@ -82,7 +84,7 @@ tgdisk unmount    # unmounts the disks and stops the daemon
 
 - **A copy finished in Explorer is not on Telegram yet.** The file first stays on this computer, in `%LOCALAPPDATA%\tgdisk\data`, and leaves in the background 5 seconds after it is closed. `tgdisk status` shows what is still waiting. If you unmount or turn off the computer, sending resumes at the next mount. Never delete that folder while files are waiting.
 - Up to 50 GB can wait, and 5 GB always stay free on the computer. Beyond that, copies are refused with "not enough space": wait for the uploads, or change `[staging]` in the configuration.
-- Deleting is immediate, without the recycle bin. Telegram keeps the contents until `tgdisk gc`, but no command brings a deleted file back.
+- Deleting is immediate, without the recycle bin. `tgdisk restore` brings a file back, without sending it again, until `tgdisk gc` erases its contents from Telegram. Nothing is overwritten: if another file took its place, it comes back with "(recovered)" in its name. Files never sent, empty files and empty folders do not come back, and only the last file deleted at each path is offered.
 - Changing one byte of a large file sends up to 256 MB again, and may download as much: Telegram cannot change part of a document. Only the parts touched take room on the computer.
 - Attributes, creation dates and permissions are not kept, only the modification date.
 - After a crash or a power cut, closed files are all there. One that was being changed gets its previous version back, next to a "(recovered)" copy of the new one; a new file whose copy had not finished is removed.

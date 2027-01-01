@@ -88,6 +88,12 @@ expect("already holds")
 tgdisk(0 ${store} disks)
 expect("Other: 6.0 MB used of 7.0 MB")
 
+# Nothing was deleted: the list is empty, and bringing back anything is refused.
+tgdisk(0 ${store} restore --disk Main)
+expect("No deleted file to restore")
+tgdisk(1 ${store} restore --disk Main /copy.txt)
+expect("/copy.txt: no deleted file to restore")
+
 # Another computer, or a lost configuration: login finds every disk again, with its size and its files.
 file(REMOVE_RECURSE "${WORK}/dåta")
 file(WRITE "${WORK}/config.toml" "data_dir = \"${WORK}/dåta\"\ncache_dir = \"${WORK}/cache\"\n")

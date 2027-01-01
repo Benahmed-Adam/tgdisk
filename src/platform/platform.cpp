@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <format>
 #include <fstream>
 #include <iostream>
@@ -210,6 +211,14 @@ std::string read_line(bool secret) {
 std::string utf8(const fs::path& path) {
     const auto text = path.u8string();
     return {text.begin(), text.end()};
+}
+
+std::string local_time(std::int64_t time_ns) {
+    const std::time_t seconds = time_ns / 1'000'000'000;
+    std::tm time{};
+    char text[32] = "?";
+    if (localtime_s(&time, &seconds) == 0) std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &time);
+    return text;
 }
 
 std::int64_t mtime_ns(const fs::path& file) {
