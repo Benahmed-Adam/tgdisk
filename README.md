@@ -13,6 +13,14 @@ tgdisk is not a backup: Telegram can close an account or change its limits. Use 
 | 3 | `tgdiskd` daemon, read-only disks | Done. The disk shows up in Explorer, refuses every write, reads at 52 Mbit/s; text files and videos open with a double-click. A 5-minute video resumes 0.7 to 1.9 s after a seek. One sequential read stalled for 15 s, once; the cause is unknown and it was not reproduced |
 | 4 to 6 | Writing from Explorer, persistent staging, `verify`, `gc`, `takeover` | To do |
 
+## Installing
+
+There is no public release yet: the first one will come when files can be copied into the disks from Explorer (milestone 4). Until then, every successful [CI run](https://github.com/Benahmed-Adam/tgdisk/actions) keeps the installer of its version, or you can [build it](#building).
+
+The installer works for the current user, on 64-bit Windows 10 (version 1903) or later. It adds the programs, the WinFsp driver if it is missing, and, if you want, mounting at sign-in and the `tgdisk` command in the PATH. Its last page opens the guided setup, also found in the Start menu. Only WinFsp asks for administrator rights.
+
+The installer is not signed: Windows SmartScreen may show a warning, and "More info" then lets you run it. Uninstalling keeps your settings and the Telegram session, in `%APPDATA%\tgdisk` and `%LOCALAPPDATA%\tgdisk`. WinFsp is removed separately, in the Windows settings.
+
 ## First use
 
 1. Use a dedicated Telegram account, and keep another copy of your files.
@@ -45,8 +53,6 @@ tgdisk bench /Trips/holiday.mp4 --disk Videos   # throughput and seek latency, o
 
 ## The disks in Explorer
 
-They need [WinFsp](https://github.com/winfsp/winfsp/releases/latest), with "Core" only.
-
 ```powershell
 tgdisk mount      # starts the tgdiskd daemon and mounts every disk, read-only
 tgdisk status     # connection, disks and cache
@@ -74,6 +80,8 @@ ctest --preset windows
 ```
 
 `tgdisk.exe` and `tgdiskd.exe` are then in `build/windows/RelWithDebInfo`.
+
+`packaging\windows\build-installer.ps1` then makes the installer in `build/installer`, with [Inno Setup](https://jrsoftware.org/isdl.php). GitHub does it on every push, installs it and uninstalls it. Pushing a tag such as `v0.1.0`, equal to the version in `CMakeLists.txt`, publishes the release.
 
 `--local-store <folder>` replaces Telegram with a folder, to try things without an account. Add `--config <file>` with another `data_dir` to leave the real index alone. The configuration is `%APPDATA%\tgdisk\config.toml`; its settings are described in [config/tgdisk.example.toml](config/tgdisk.example.toml).
 

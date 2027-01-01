@@ -35,3 +35,32 @@ jobs:
 
       - run: cmake --build --preset windows
       - run: ctest --preset windows
+
+      # The machine of GitHub already has Inno Setup. WinFsp is removed first, for the installer to bring it back.
+      - run: ./packaging/windows/build-installer.ps1
+      - run: choco uninstall winfsp -y
+      - run: ./packaging/windows/test-installer.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: build/installer/tgdisk-*-setup.exe
+          if-no-files-found: error
+
+  # "git push origin v1.2.3" publishes the installer, if everything above succeeded.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -f "tgdisk-${TAG#v}-setup.exe"  # the tag must match the version in CMakeLists.txt
+          sha256sum *.exe > SHA256SUMS.txt
+          gh release create "$TAG" *.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --generate-notes
