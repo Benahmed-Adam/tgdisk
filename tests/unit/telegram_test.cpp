@@ -501,12 +501,23 @@ TEST_CASE("Telegram: the META segments come back in order") {
     CHECK(meta.first().get() == "1");
     CHECK(meta.segments(2).get() == std::vector<std::string>{"39", "40"});
 
+    CHECK(meta.checkpoint().get().empty());
+    CHECK(meta.since_checkpoint().get() == 40);
+    meta.append("000000000040.checkpoint", "1 to 40").get();
+    CHECK(meta.since_checkpoint().get() == 0);
+    meta.append("000000000041-000000000041.jsonl", "41").get();
+    CHECK(meta.since_checkpoint().get() == 1);
+    CHECK(meta.checkpoint().get() == "1 to 40");
+    CHECK(meta.segments(1000).get().size() == 41);  // without the checkpoint
+    CHECK(meta.segments(2).get() == std::vector<std::string>{"40", "41"});
+    CHECK(meta.first().get() == "1");
+
     // The first one is replaced where it is, even after an imposed wait.
     server.failures = {{td_api::editMessageMedia::ID, 429, flood_wait}};
     meta.replace_first("000000000000-key.jsonl", "new").get();
     CHECK(meta.first().get() == "new");
-    CHECK(meta.segments(1000).get().size() == 40);
-    CHECK(meta.segments(39).get().front() == "2");
+    CHECK(meta.segments(1000).get().size() == 41);
+    CHECK(meta.segments(40).get().front() == "2");
     server.failures = {{td_api::editMessageMedia::ID, 400, "Message can't be edited"}};
     CHECK_THROWS_WITH(meta.replace_first("000000000000-key.jsonl", "refused").get(), ContainsSubstring("can't be edited"));
     CHECK(meta.first().get() == "new");

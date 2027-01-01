@@ -649,7 +649,7 @@ std::vector<MessageId> TelegramMetaLog::messages(std::size_t limit) {
     std::vector<MessageId> ids;
     client_->session_->history(chat_id_, [&](const td_api::message& message) {
         const auto text = caption(message);
-        if (text.starts_with(caption_prefix) && text.ends_with(".jsonl")) ids.push_back(message.id_);
+        if (text.starts_with(caption_prefix) && text.ends_with(segment_suffix)) ids.push_back(message.id_);
         return ids.size() < limit;
     });
     return ids;
@@ -668,6 +668,30 @@ Task<std::vector<std::string>> TelegramMetaLog::segments(std::size_t limit) {
         for (const auto id : ids) segments.push_back(segment(id));
         return segments;
     });
+}
+
+std::pair<MessageId, std::size_t> TelegramMetaLog::last_checkpoint() {
+    MessageId id = 0;
+    std::size_t newer = 0;
+    client_->session_->history(chat_id_, [&](const td_api::message& message) {
+        const auto text = caption(message);
+        if (!text.starts_with(caption_prefix)) return true;
+        if (text.ends_with(checkpoint_suffix)) id = message.id_;
+        else if (text.ends_with(segment_suffix)) ++newer;
+        return id == 0;
+    });
+    return {id, newer};
+}
+
+Task<std::string> TelegramMetaLog::checkpoint() {
+    return defer([this] {
+        const auto id = last_checkpoint().first;
+        return id == 0 ? std::string() : segment(id);
+    });
+}
+
+Task<std::size_t> TelegramMetaLog::since_checkpoint() {
+    return defer([this] { return last_checkpoint().second; });
 }
 
 Task<std::string> TelegramMetaLog::first() {

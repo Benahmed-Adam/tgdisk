@@ -182,6 +182,32 @@ TEST_CASE("an encrypted disk gives back its files, and shows nothing of them") {
     CHECK(fs::is_empty(first.folder.path / "upload" / "encrypted"));
 }
 
+TEST_CASE("the checkpoint of an encrypted disk shows nothing, and only opens with its key") {
+    const Folder channels;
+    create(channels);
+    Computer first(channels);
+    first.put("content", "/secret name.txt");
+    {
+        Index index(first.folder.path / "index.db");
+        std::mutex mutex;
+        add_checkpoint(index, mutex, *first.meta);
+    }
+    first.put("after", "/after.txt");
+    const auto file = channels.path / "meta" / "000000000001.checkpoint";
+    const auto stored = read_file(file);
+    for (const auto* text : {"secret name", "publish"}) CHECK(stored.find(text) == std::string::npos);
+
+    Computer second(channels);
+    CHECK(second.meta->checkpoint().get().find("secret name") != std::string::npos);
+    second.rebuild();
+    CHECK(second.get("/secret name.txt") == "content");
+    CHECK(second.get("/after.txt") == "after");
+    flip_byte(file, stored.size() / 2);
+    CHECK_THROWS_AS(second.meta->checkpoint().get(), Error);
+    second.rebuild();
+    CHECK(second.get("/after.txt") == "after");
+}
+
 TEST_CASE("a block sent again after an interruption shows nothing more") {
     const Folder channels;
     Computer computer(channels);

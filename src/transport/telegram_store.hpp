@@ -70,11 +70,14 @@ public:
 
     Task<void> append(const std::string& name, const std::string& segment) override;
     Task<std::vector<std::string>> segments(std::size_t limit) override;
+    Task<std::string> checkpoint() override;
+    Task<std::size_t> since_checkpoint() override;
     Task<std::string> first() override;
     Task<void> replace_first(const std::string& name, const std::string& segment) override;
 
 private:
     std::vector<MessageId> messages(std::size_t limit);  // most recent first
+    std::pair<MessageId, std::size_t> last_checkpoint();       // 0 if there is none, and the number of segments after it
     std::string segment(MessageId id);
 
     std::shared_ptr<TelegramClient> client_;

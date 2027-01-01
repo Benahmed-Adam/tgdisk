@@ -37,6 +37,8 @@ public:
 
     Task<void> append(const std::string& name, const std::string& segment) override;
     Task<std::vector<std::string>> segments(std::size_t limit) override;
+    Task<std::string> checkpoint() override;
+    Task<std::size_t> since_checkpoint() override;
     Task<std::string> first() override;
     Task<void> replace_first(const std::string& name, const std::string& segment) override;
 
@@ -44,7 +46,7 @@ public:
     std::function<void(std::string_view)> hook = [](std::string_view) {};
 
 private:
-    std::vector<std::filesystem::path> files() const;  // oldest first
+    std::vector<std::filesystem::path> files(std::string_view suffix = segment_suffix) const;  // oldest first
 
     std::filesystem::path folder_;
 };

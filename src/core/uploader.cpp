@@ -19,6 +19,8 @@ namespace {
 
 constexpr std::int64_t largest_segment = 100;  // operations gathered at most before META is written
 
+constexpr std::size_t checkpoint_segments = 100;  // a new computer reads the newer ones one at a time
+
 // 1 s, 2 s, 4 s... up to 5 minutes, plus a random share so that several disks do not come back together.
 std::chrono::milliseconds delay(int failures) {
     static thread_local std::mt19937 random(std::random_device{}());
@@ -118,6 +120,7 @@ Uploader::Clock::time_point Uploader::work() {
         send(*staged);
         return Clock::now();
     }
+    checkpoint();
     auto until = flush_at_.value_or(Clock::time_point::max());
     if (const auto ready = std::get<std::int64_t>(next); ready != 0)
         until = std::min(until, Clock::now() + std::chrono::ceil<std::chrono::milliseconds>(std::chrono::nanoseconds(ready - now_ns())));
@@ -138,7 +141,27 @@ void Uploader::flush() {
     if (!flush_at_) flush_at_ = Clock::now() + options_.flush;
     if (count < largest_segment && Clock::now() < *flush_at_) return;
     sync(index_, index_mutex_, meta_);
+    if (since_checkpoint_) ++*since_checkpoint_;
     flush_at_.reset();
+}
+
+// Called when no file is ready to leave. Only speeds up the rebuilds: a failure is not worth delaying the next file.
+void Uploader::checkpoint() {
+    try {
+        if (!since_checkpoint_) since_checkpoint_ = meta_.since_checkpoint().get();
+        if (*since_checkpoint_ < checkpoint_segments) return;
+        {
+            // shortcut: each checkpoint repeats the whole journal and the old ones stay, so they are spaced out as it grows;
+            // let "tgdisk gc" erase the old ones if disks reach 100,000 operations.
+            const std::lock_guard lock(index_mutex_);
+            if (*since_checkpoint_ < static_cast<std::size_t>(index_.published_seq()) / 50) return;
+        }
+        add_checkpoint(index_, index_mutex_, meta_);
+        spdlog::info("checkpoint added to META");
+    } catch (const std::exception& error) {
+        spdlog::warn("checkpoint postponed: {}", error.what());
+    }
+    since_checkpoint_ = 0;
 }
 
 // False if the file was deleted, replaced or written to again. `index_mutex_` is held.

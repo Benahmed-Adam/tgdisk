@@ -476,6 +476,49 @@ TEST_CASE("write: refused when another computer writes, until takeover") {
     CHECK(disk.read("/new.txt") == "new");
 }
 
+TEST_CASE("write: a checkpoint is added to META once enough segments were published") {
+    const Folder channels;
+    Machine machine(channels);
+    {
+        Index index(machine.index_file);
+        for (int i = 0; i < 98; ++i) {
+            index.transaction([&] { record(index, "mkdir", Disk::path(std::format("/{}", i)), "", machine.writer); });
+            sync(index, machine.meta);
+        }
+    }
+    const auto checkpoints = [&] {
+        return std::ranges::count_if(fs::directory_iterator(channels.path / "meta"),
+                                     [](const auto& entry) { return entry.path().extension() == ".checkpoint"; });
+    };
+    const auto wait = [&](auto done) {
+        for (int i = 0; i < 500 && !done(); ++i) std::this_thread::sleep_for(10ms);
+        return done();
+    };
+    {
+        Disk disk(machine, channels);
+        disk.save("/a.txt", "a");
+        disk.settle();
+        CHECK(checkpoints() == 0);  // 99 segments
+        std::atomic<int> failures = 0;
+        disk.meta.hook = [&](std::string_view step) {
+            if (step == "append" && disk.meta.since_checkpoint().get() == 100 && failures++ == 0) throw Error("cut");
+        };
+        disk.save("/b.txt", "b");
+        CHECK(wait([&] { return failures == 1; }));
+        CHECK(disk.core->waiting().problem.empty());  // the failure of a checkpoint stops nothing
+        disk.save("/c.txt", "c");
+        disk.settle();
+        CHECK(checkpoints() == 0);
+    }
+    Disk disk(machine, channels);  // counts again
+    CHECK(wait([&] { return checkpoints() == 1; }));
+    CHECK(disk.meta.since_checkpoint().get() == 0);
+
+    Machine second(channels);
+    second.rebuild();
+    CHECK(second.tree() == machine.tree());
+}
+
 TEST_CASE("write: a rebuild keeps what was not sent, even without an index") {
     const Folder channels;
     Machine machine(channels);

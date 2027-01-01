@@ -176,6 +176,77 @@ TEST_CASE("an index lagging behind catches up with META, and a divergence is rep
     CHECK_THROWS_AS(catch_up(), Error);
 }
 
+TEST_CASE("a rebuild starts from the last checkpoint") {
+    struct Counting : LocalMetaLog {
+        using LocalMetaLog::LocalMetaLog;
+        Task<std::vector<std::string>> segments(std::size_t limit) override {
+            most = std::max(most, limit);
+            return LocalMetaLog::segments(limit);
+        }
+        std::size_t most = 0;
+    };
+    const Folder channels;
+    const auto meta_folder = channels.path / "meta";
+    Machine first(channels);
+    const auto checkpoint = [&] {
+        Index index(first.index_file);
+        std::mutex mutex;
+        add_checkpoint(index, mutex, first.meta);
+    };
+    CHECK(first.meta.checkpoint().get().empty());
+    for (int i = 0; i < 20; ++i) first.put(std::to_string(i), "/" + std::to_string(i) + ".txt");
+    CHECK(first.meta.since_checkpoint().get() == 20);
+    checkpoint();
+    CHECK(first.meta.since_checkpoint().get() == 0);
+    checkpoint();  // nothing new: the same one again
+    first.put("after", "/after.txt");
+    first.put("replaced", "/0.txt");
+    CHECK(first.meta.since_checkpoint().get() == 2);
+
+    Machine second(channels);
+    Counting meta(meta_folder);
+    const auto rebuild = [&] { tgdisk::rebuild(second.index_file, meta, second.data); };
+    const auto same = [&] {
+        CHECK(second.tree() == first.tree());
+        CHECK(second.get("/0.txt") == "replaced");
+        CHECK(Index(second.index_file).head().hash == Index(first.index_file).head().hash);
+    };
+    const auto file = meta_folder / "000000000020.checkpoint";
+    REQUIRE(fs::exists(file));
+    SECTION("only the newer segments are read") {
+        rebuild();
+        same();
+        CHECK(meta.most == 3);
+        // Nothing of the journal is needed before the last segment the checkpoint repeats.
+        fs::remove(meta_folder / "000000000005-000000000005.jsonl");
+        rebuild();
+        same();
+    }
+    SECTION("segments published while the checkpoint was sent") {
+        // Its name sorts after theirs, as if it had arrived later.
+        fs::rename(file, meta_folder / "000000000099.checkpoint");
+        rebuild();
+        same();
+    }
+    SECTION("damaged, truncated or forged: the whole journal is read") {
+        SECTION("damaged") { write_file(file, "not a journal"); }
+        SECTION("cut in the middle of a record") { write_file(file, read_file(file).substr(0, 1000)); }
+        SECTION("one record changed") {
+            auto records = read_file(file);
+            write_file(file, records.replace(records.find("/7.txt"), 6, "/z.txt"));
+        }
+        SECTION("last record changed") {
+            auto records = read_file(file);
+            write_file(file, records.replace(records.find("/19.txt"), 7, "/zz.txt"));
+        }
+        rebuild();
+        same();
+        CHECK(meta.most > 1000);
+    }
+    second.take_over();
+    second.put("more", "/more.txt");
+}
+
 TEST_CASE("a damaged META journal is refused and the index stays in place") {
     const Folder channels;
     Machine machine(channels);

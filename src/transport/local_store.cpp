@@ -98,10 +98,10 @@ Task<void> LocalMetaLog::append(const std::string& name, const std::string& segm
     });
 }
 
-std::vector<fs::path> LocalMetaLog::files() const {
+std::vector<fs::path> LocalMetaLog::files(std::string_view suffix) const {
     std::vector<fs::path> files;
     for (const auto& entry : fs::directory_iterator(folder_))
-        if (entry.path().extension() == ".jsonl") files.push_back(entry.path());
+        if (entry.path().extension() == suffix) files.push_back(entry.path());
     std::ranges::sort(files);
     return files;
 }
@@ -128,6 +128,22 @@ Task<std::vector<std::string>> LocalMetaLog::segments(std::size_t limit) {
         for (std::size_t i = files.size() - std::min(limit, files.size()); i < files.size(); ++i)
             segments.push_back(read_file(files[i]));
         return segments;
+    });
+}
+
+Task<std::string> LocalMetaLog::checkpoint() {
+    return defer([this] {
+        const auto files = this->files(checkpoint_suffix);
+        return files.empty() ? std::string() : read_file(files.back());
+    });
+}
+
+Task<std::size_t> LocalMetaLog::since_checkpoint() {
+    return defer([this] {
+        const auto segments = files(), checkpoints = files(checkpoint_suffix);
+        // The names sort in publication order, a checkpoint just after the last segment it repeats.
+        const auto first = checkpoints.empty() ? segments.begin() : std::ranges::upper_bound(segments, checkpoints.back());
+        return static_cast<std::size_t>(segments.end() - first);
     });
 }
 

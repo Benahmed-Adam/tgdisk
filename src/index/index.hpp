@@ -142,6 +142,7 @@ public:
 
     std::optional<Id> writer();  // machine that wrote the last record
     std::vector<std::string> pending();
+    std::vector<std::string> published();
     std::int64_t pending_count();
     std::int64_t published_seq();
     std::optional<std::int64_t> seq_of(std::string_view record);
@@ -171,6 +172,7 @@ private:
     void apply_purge(std::string_view record);
     void remove_inode(std::int64_t ino, std::int64_t time_ns);
     std::vector<Entry> entries(const char* column, std::int64_t ino);
+    std::vector<std::string> records(bool published);
     void execute(const char* sql);
     void rollback() noexcept;
 

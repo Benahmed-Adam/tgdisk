@@ -153,12 +153,14 @@ The operations are `mkdir`, `publish`, `rename`, `setattr`, `delete` and `purge`
 
 On an encrypted disk, each segment is sealed whole. The first message of META, `000000000000-key.jsonl`, is the key of the disk locked by the passphrase. A version of tgdisk that does not know encryption cannot read this journal: it stops before sending anything.
 
-Planned: a checkpoint, a compressed copy of the database, published then pinned every 1,000 operations or every 24 hours (default). The last three are kept, with the segments that follow the oldest.
+A checkpoint repeats all the segments published before it in a single message, `<last seq>.checkpoint`. Reading the journal one segment at a time takes one download for each, and thousands of them on a disk used for long. The daemon adds a checkpoint when no file is ready to leave and at least 100 segments were published since the last one, or 2% of the number of operations on a large disk.
+
+A checkpoint holds the same records as the segments, in the same order, so the `prev` chain protects both, and the index is built by the same code. The design first planned a copy of the database: it would have tied META to a version of its schema. Nothing is removed from the journal, which stays the reference. Versions 0.5.0 and earlier ignore checkpoints.
 
 ### Rebuilding
 
-1. Read the checkpoint pinned on META and check its hash (planned; the journal is replayed from the beginning until then).
-2. Replay the following segments in `seq` order, checking the `prev` chain.
+1. Replay the last checkpoint of META.
+2. Replay the following segments in `seq` order, checking the `prev` chain. The last segment the checkpoint repeats is read too, and must be identical. If there is no checkpoint, or if anything does not match, the whole journal is replayed from the beginning.
 3. Go through DATA to report missing or orphan blocks.
 4. Recover the missing frame hashes from the footer of the blocks, at the first read.
 

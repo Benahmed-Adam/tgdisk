@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -55,6 +56,8 @@ public:
     virtual const Cipher* cipher() const { return nullptr; }
 };
 
+inline constexpr std::string_view segment_suffix = ".jsonl", checkpoint_suffix = ".checkpoint";
+
 // META channel.
 class MetaLog {
 public:
@@ -64,6 +67,11 @@ public:
     virtual Task<void> append(const std::string& name, const std::string& segment) = 0;
     // The last segments, from oldest to newest.
     virtual Task<std::vector<std::string>> segments(std::size_t limit = std::numeric_limits<std::size_t>::max()) = 0;
+    // The last checkpoint, empty if there is none: a message that repeats all the segments published before it. It is added
+    // with append(), under a name ending with `checkpoint_suffix`, and the other functions ignore it.
+    virtual Task<std::string> checkpoint() = 0;
+    // How many segments were published since, or since the beginning if there is none.
+    virtual Task<std::size_t> since_checkpoint() = 0;
     // The oldest segment, empty if there is none. That of an encrypted disk is its key record.
     virtual Task<std::string> first() = 0;
     // Puts `segment` in its place, all at once: an interruption leaves the old one or the new one.

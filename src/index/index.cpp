@@ -546,9 +546,14 @@ void Index::set_frame_hashes(const BlockUid& uid, View hashes) {
     Statement(db_.get(), "UPDATE blocks SET frame_hashes = ? WHERE block_uid = ?", hashes, uid).step();
 }
 
-std::vector<std::string> Index::pending() {
+std::vector<std::string> Index::pending() { return records(false); }
+std::vector<std::string> Index::published() { return records(true); }
+
+std::vector<std::string> Index::records(bool published) {
     std::vector<std::string> records;
-    for (Statement row(db_.get(), "SELECT CAST(record AS TEXT) FROM journal WHERE published = 0 ORDER BY seq"); row.step();)
+    for (Statement row(db_.get(), published ? "SELECT CAST(record AS TEXT) FROM journal WHERE published = 1 ORDER BY seq"
+                                            : "SELECT CAST(record AS TEXT) FROM journal WHERE published = 0 ORDER BY seq");
+         row.step();)
         records.push_back(row.text(0));
     return records;
 }
