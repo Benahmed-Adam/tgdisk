@@ -127,7 +127,7 @@ void find_disks(Context& context, const std::shared_ptr<TelegramClient>& client)
             });
             if (known == context.config.disks.end()) {
                 if (found.size == 0)
-                    throw Error(std::format("found on the account, but its size is missing: run \"tgdisk create \"{}\" --size ...\"",
+                    throw Error(std::format("found on the account, but its size is missing. To add it: tgdisk create \"{}\" --size 100GB",
                                             found.name));
                 create(context, found, client);
             } else if (found.size != 0 && found.size != known->size) {
