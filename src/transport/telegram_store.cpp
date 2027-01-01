@@ -574,6 +574,9 @@ int TelegramClient::delete_disk(const DiskConfig& disk) {
         // The identifier comes from a file that can be changed by hand: never delete another channel.
         if (const auto title = std::string(title_prefix) + disk.name + std::string(suffix); found->title != title)
             throw Error(std::format("nothing was deleted: the channel \"{}\" should be named \"{}\"", found->title, title));
+        // TDLib only learns here that the channel can be deleted, and refuses to do it otherwise.
+        session_->call<td_api::supergroupFullInfo>(
+            [&] { return td_api::make_object<td_api::getSupergroupFullInfo>(found->supergroup); });
         ids.push_back(id);
     }
     for (const auto id : ids) session_->call<td_api::ok>([&] { return td_api::make_object<td_api::deleteChat>(id); });
