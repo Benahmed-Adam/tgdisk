@@ -41,4 +41,5 @@
 #define ID_SHOW 1030
 #define ID_EXIT 1031
 #define ID_CODE 1032
+#define ID_NEW_PASSPHRASE 1033
 #define ID_FIRST_DISK 1100  // one per disk, in the menu of the icon

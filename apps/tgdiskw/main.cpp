@@ -470,7 +470,10 @@ INT_PTR CALLBACK form_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lp
         SendDlgItemMessageW(box, ID_NAME, EM_LIMITTEXT, 32, 0);
         EnableWindow(GetDlgItem(box, ID_NAME), form->create);
         CheckDlgButton(box, ID_ENCRYPT, form->disk.encrypted ? BST_CHECKED : BST_UNCHECKED);
-        ShowWindow(GetDlgItem(box, ID_ENCRYPT), form->create ? SW_SHOW : SW_HIDE);  // never changes afterwards
+        // Encrypted or not, for good: only the passphrase can change, and a locked disk first needs the current one.
+        ShowWindow(GetDlgItem(box, ID_ENCRYPT), form->create ? SW_SHOW : SW_HIDE);
+        ShowWindow(GetDlgItem(box, ID_NEW_PASSPHRASE), !form->create && form->disk.encrypted ? SW_SHOW : SW_HIDE);
+        EnableWindow(GetDlgItem(box, ID_NEW_PASSPHRASE), !shown.locked.contains(form->disk.name));
         for (const auto* unit : units) SendDlgItemMessageW(box, ID_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(unit));
         const auto size = exact_size(form->disk.size);
         const auto digits = size.find_first_not_of("0123456789");
@@ -496,7 +499,7 @@ INT_PTR CALLBACK form_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lp
         return TRUE;
     }
     if (message != WM_COMMAND) return FALSE;
-    if (LOWORD(wparam) == IDCANCEL) EndDialog(box, IDCANCEL);
+    if (LOWORD(wparam) == IDCANCEL || LOWORD(wparam) == ID_NEW_PASSPHRASE) EndDialog(box, LOWORD(wparam));
     if (LOWORD(wparam) != IDOK) return LOWORD(wparam) == IDCANCEL;
     try {
         auto disk = form->disk;
@@ -515,14 +518,16 @@ INT_PTR CALLBACK form_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lp
     return TRUE;
 }
 
-bool fill(Form& form) {
+// The button pressed.
+INT_PTR fill(Form& form) {
     return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(DIALOG_DISK), window, form_procedure,
-                           reinterpret_cast<LPARAM>(&form)) == IDOK;
+                           reinterpret_cast<LPARAM>(&form));
 }
 
 struct Secret {
     std::string title;
     std::string text;
+    const wchar_t* button;
     std::string typed;
 };
 
@@ -533,6 +538,7 @@ INT_PTR CALLBACK secret_procedure(HWND box, UINT message, WPARAM wparam, LPARAM 
         const auto& secret = *reinterpret_cast<const Secret*>(lparam);
         SetWindowTextW(box, wide(secret.title).c_str());
         SetDlgItemTextW(box, ID_DETAILS, wide(secret.text).c_str());
+        SetDlgItemTextW(box, IDOK, secret.button);
         for (const int id : {ID_PASSPHRASE, ID_AGAIN}) SendDlgItemMessageW(box, id, EM_LIMITTEXT, 200, 0);
         return TRUE;
     }
@@ -591,13 +597,13 @@ Job change_job(std::string title, std::vector<std::string> arguments, std::strin
 
 void create_disk() {
     Form form{{.size = 100ull << 30, .encrypted = true}, true};
-    if (!fill(form)) return;
+    if (fill(form) != IDOK) return;
     const auto& disk = form.disk;
     std::vector<std::string> arguments{"create", disk.name, "--size", exact_size(disk.size), "--letter", disk.letter};
     Secret secret{std::format("Passphrase of \"{}\"", disk.name),
                   "Each computer asks for it once. Choose several words that nobody would guess: whoever has the Telegram account can "
                   "try as many as they like.\n\nIf you lose both the passphrase and the recovery code shown next, the files are lost."
-                  "\n\nIf the disk already exists on the account, type its passphrase to bring it back.", {}};
+                  "\n\nIf the disk already exists on the account, type its passphrase to bring it back.", L"Create", {}};
     if (disk.encrypted) {
         if (!ask_secret(DIALOG_PASSPHRASE, secret)) return;
         arguments.push_back("--encrypt");
@@ -609,14 +615,27 @@ void create_disk() {
 
 void unlock(const DiskConfig& disk) {
     Secret secret{std::format("Unlock \"{}\"", disk.name),
-                  "Type the passphrase of this disk, or its recovery code. Windows then keeps the key for you." + unmount_notice(), {}};
+                  "Type the passphrase of this disk, or its recovery code. Windows then keeps the key for you." + unmount_notice(),
+                  L"Unlock", {}};
     if (!ask_secret(DIALOG_UNLOCK, secret)) return;
     start(change_job(std::format("Unlocking \"{}\"", disk.name), {"unlock", disk.name}, secret.typed + '\n', Remount::always));
 }
 
+void change_passphrase(const DiskConfig& disk) {
+    Secret secret{std::format("New passphrase of \"{}\"", disk.name),
+                  "The old passphrase is not needed on this computer. The recovery code stays the same, and the other computers have "
+                  "nothing to do.\n\nSomeone who already opened the disk can still read it: only another disk would lock them out." +
+                      unmount_notice(), L"Change", {}};
+    if (!ask_secret(DIALOG_PASSPHRASE, secret)) return;
+    start(change_job(std::format("Changing the passphrase of \"{}\"", disk.name), {"passphrase", disk.name},
+                     secret.typed + '\n' + secret.typed + '\n', Remount::as_before, true));
+}
+
 void change(const DiskConfig& before) {
     Form form{before, false};
-    if (!fill(form)) return;
+    const auto pressed = fill(form);
+    if (pressed == ID_NEW_PASSPHRASE) return change_passphrase(before);
+    if (pressed != IDOK) return;
     std::vector<std::string> arguments{"set", before.name};
     if (form.disk.size != before.size) arguments.insert(arguments.end(), {"--size", exact_size(form.disk.size)});
     if (form.disk.letter != before.letter) arguments.insert(arguments.end(), {"--letter", form.disk.letter});
@@ -785,6 +804,10 @@ void finished(const Done& done) {
         DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(DIALOG_RECOVERY), window, recovery_procedure,
                         reinterpret_cast<LPARAM>(&shown_once));
     }
+    // The questions of tgdisk.exe were answered by the window: only what follows them is for the user.
+    constexpr std::string_view last_question = "The same again: ";
+    if (const auto at = output.find(last_question); at != output.npos) output.erase(0, at + last_question.size());
+    output.erase(0, output.find_first_not_of('\n'));
     busy.clear();
     if (quit_when_done) leave();
     update_buttons();
