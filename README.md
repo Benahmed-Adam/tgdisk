@@ -58,7 +58,8 @@ Without its passphrase, nobody can read the files of an encrypted disk, or their
 - On another computer, "Log in" in the window, `tgdisk login` or `tgdisk setup` asks for it once. Windows then keeps the key for your user, and the disks mount without asking anything.
 - If Windows can no longer give the key, for example after it was installed again, the disk is "Locked": choose "Unlock" in the window, or run `tgdisk unlock`, and type the passphrase or the recovery code.
 - **Without the passphrase and the recovery code, and once no computer has the key any more, the files are lost.** Nobody can bring them back. The recovery code is shown once, when the disk is created: write it down.
-- Choose several words that nobody would guess. Whoever has the Telegram account can try as many passphrases as they like. The passphrase cannot be changed.
+- Choose several words that nobody would guess. Whoever has the Telegram account can try as many passphrases as they like.
+- `tgdisk passphrase Private` changes the passphrase, on a computer that has the key: it does not ask for the old one, which helps if you forgot it. Nothing is sent again, the recovery code stays the same, and the other computers have nothing to do. **It does not lock out someone who already opened the disk, or who knows the old passphrase and kept a copy of what was on Telegram:** in that case, create another disk and move the files there.
 - Telegram still sees the name and size of the disk, and the number, size and date of the blocks.
 - On this computer, the cache, the list of files and the files waiting to be sent are not encrypted. BitLocker can protect them.
 - An existing disk cannot be encrypted: create another one, copy the files there, then delete the first one.

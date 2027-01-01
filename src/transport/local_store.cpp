@@ -113,6 +113,14 @@ Task<std::string> LocalMetaLog::first() {
     });
 }
 
+Task<void> LocalMetaLog::replace_first(const std::string&, const std::string& segment) {
+    return defer([=, this] {
+        const auto files = this->files();
+        if (files.empty()) throw Error("the journal is empty");
+        write_file(files.front(), segment);
+    });
+}
+
 Task<std::vector<std::string>> LocalMetaLog::segments(std::size_t limit) {
     return defer([=, this] {
         const auto files = this->files();
