@@ -57,6 +57,7 @@ DiskConfig read_disk(const toml::table& table) {
     if (disk.size == 0) throw Error(std::format("disk \"{}\": its size is missing", disk.name));
     disk.data_chat_id = value(table, "data_chat_id", disk.data_chat_id);
     disk.meta_chat_id = value(table, "meta_chat_id", disk.meta_chat_id);
+    disk.encrypted = value(table, "encrypted", disk.encrypted);
     return disk;
 }
 
@@ -145,6 +146,7 @@ std::string add_disk(const fs::path& file, const DiskConfig& disk) {
     text += std::format("[[disks]]\nname = \"{}\"\nletter = \"{}\"\nsize = \"{}\"\n", disk.name, disk.letter, exact_size(disk.size));
     if (disk.data_chat_id != 0)
         text += std::format("data_chat_id = {}\nmeta_chat_id = {}\n", disk.data_chat_id, disk.meta_chat_id);
+    if (disk.encrypted) text += "encrypted = true\n";
     if (read_config(text, file).disks.back().name != disk.name) throw Error("disk name refused");
     return text;
 }

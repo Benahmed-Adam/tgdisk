@@ -12,6 +12,7 @@
 #include "core/file_system.hpp"
 #include "platform/local_socket.hpp"
 #include "platform/platform.hpp"
+#include "transport/encrypted_store.hpp"
 #include "transport/local_store.hpp"
 #include "transport/telegram_store.hpp"
 #include "vfs/mount.hpp"
@@ -62,6 +63,7 @@ void run(const Config& config, const fs::path& config_file, const std::string& l
                 disk.meta = std::make_unique<LocalMetaLog>(fs::path(local_store) / name / "meta");
             }
             fs::create_directories(config.data_dir / "disks" / name);
+            if (disk.config.encrypted) encrypt(disk.data, disk.meta, config.data_dir / "disks" / name);
             disk.index.emplace(config.data_dir / "disks" / name / "index.db");
             disk.index->check();
             disk.core.emplace(*disk.index, *disk.data,

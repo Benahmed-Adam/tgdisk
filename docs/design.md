@@ -20,7 +20,7 @@ Values marked "default" are starting points.
 | Access | Disks in Explorer, each with its own size | Status icons on files |
 | Writing | Creation, replacement and in-place modification | Publishing a file that is still open |
 | Machines | One writer at a time, handed over with `tgdisk takeover` | Several simultaneous writers |
-| Encryption | None, but the format allows for it | XChaCha20-Poly1305 per frame |
+| Encryption | Chosen for each disk when it is created | Encrypting an existing disk, changing the passphrase |
 | Small files | One block per file | Grouping into packs |
 | Storage | Telegram, and a local folder for tests | S3 or other |
 
@@ -114,7 +114,20 @@ frame_index   = (offset % block_payload) / frame_payload
 frame_offset  = (offset % block_payload) % frame_payload
 ```
 
-`frame_payload` is 1 MiB without encryption. The code must always ask the `FrameCodec` for it, because a 16-byte tag will bring it down to 1,048,560.
+`frame_payload` is 1 MiB, encrypted or not.
+
+### Block of an encrypted disk
+
+The block above is built first, then encrypted as it leaves. The frames keep their place and size. The hash table and the footer, `cipher` included, are sealed together, which adds 32 bytes.
+
+```text
++------------------+------+------------------------------------+-----+
+| frames           | salt | hash table and footer              | tag |
+| AES-256-CTR      | 16 B | AES-256-GCM                        | 16 B|
++------------------+------+------------------------------------+-----+
+```
+
+Each frame is checked with its hash, which comes from the sealed table. No tag is needed for each frame, and a seek downloads nothing more.
 
 ### Message on DATA
 
@@ -137,6 +150,8 @@ Each operation that changes the published tree adds a record to the journal, in 
 ```
 
 The operations are `mkdir`, `publish`, `rename`, `setattr`, `delete` and `purge`. `prev` contains the hash of the previous record, which reveals a missing or modified segment.
+
+On an encrypted disk, each segment is sealed whole. The first message of META, `000000000000-key.jsonl`, is the key of the disk locked by the passphrase. A version of tgdisk that does not know encryption cannot read this journal: it stops before sending anything.
 
 Planned: a checkpoint, a compressed copy of the database, published then pinned every 1,000 operations or every 24 hours (default). The last three are kept, with the segments that follow the oldest.
 
@@ -272,13 +287,29 @@ The settings are described in [tgdisk.example.toml](../config/tgdisk.example.tom
 
 ## Security
 
-Version 1 does not protect the confidentiality of files. Telegram, and anyone with access to the account or the channels, can read their contents, and META contains the names and the tree. Identity documents, passwords and private keys must not be stored on tgdisk without prior encryption, for example with Cryptomator or `rclone crypt`.
+A disk that is not encrypted does not protect the confidentiality of files. Telegram, and anyone with access to the account or the channels, can read their contents, and META contains the names and the tree. Identity documents, passwords and private keys belong on an encrypted disk.
 
 The session folder gives access to the Telegram account. Its permissions reserve it for the user, it stays out of the Git repository and never appears in the logs.
 
-Hashes detect accidental corruption. They do not prevent a person who controls the channel from replacing a block and its journal.
+Hashes detect accidental corruption. On a disk that is not encrypted, they do not prevent a person who controls the channel from replacing a block and its journal.
 
-Planned: a second `FrameCodec` will encrypt each frame with XChaCha20-Poly1305. The file identifier, the generation and the block and frame numbers will be authenticated with it, which will prevent frames from being swapped. META will have to be encrypted too. The key will come from a passphrase derived with Argon2id, or from the Windows credential store for automatic start. A lost key will make the files unreadable.
+### Encrypted disks
+
+Each disk has a random 256-bit key. Every other key is derived from it with keyed BLAKE3:
+
+| Use | Derived from | Cipher |
+|---|---|---|
+| Frames of a block | `frames`, `block_uid` | AES-256-CTR, counter = position in the block / 16 |
+| Hash table and footer | `trailer`, a random salt, `block_uid` | AES-256-GCM |
+| Journal segment | `journal`, a random salt | AES-256-GCM |
+
+- A `block_uid` is random, and its frames never change. If an interrupted upload is sent again under the same identifier, the frames are identical; the footer may differ, but its salt does too. A key stream therefore never covers two different texts.
+- `block_uid` is part of the key and comes from the sealed journal: a block put in the place of another is refused.
+- The design first planned XChaCha20-Poly1305 with a tag inside each frame. The keys used once make its long nonce useless, AES is several times faster on the processors that have instructions for it, and frames of 1 MiB exactly keep every position unchanged. OpenSSL, already there for TDLib, provides it.
+- The key record holds the key, sealed by another one that Argon2id (256 MiB, 3 passes) derives from the passphrase. The recovery code is the key itself, with a checksum. So that the daemon can start alone, each computer keeps the key in `disks/<name>/key`, encrypted by Windows for the user (DPAPI).
+- What stays visible: the name and size of the disk, the number, size and date of the blocks and segments.
+- What stays possible for a person who controls the channels: erasing, and hiding the last operations from a computer that did not know them yet.
+- The index, the cache and the staging are not encrypted on the computer.
 
 ## Tests
 
@@ -288,6 +319,7 @@ Most tests go through the local store and run without a Telegram account. Tests 
 |---|---|
 | Format | Files of 0 bytes, 1 byte, 1 MiB, 256 MiB and one byte on either side of these two limits |
 | Corruption | One byte changed in a frame, the table or the footer is detected |
+| Encryption | Nothing readable on the channels, one byte changed or two blocks swapped are refused, and the format agrees with an independent implementation |
 | Reading | Random ranges are identical to those of the source file |
 | Disks | Each disk has its own files and letter, its size is shown and enforced |
 | Transport | Imposed waits, cuts, lost answers, expired references |
@@ -304,4 +336,5 @@ Most tests go through the local store and run without a Telegram account. Tests 
 4. **Creation and replacement.** Files can be copied, renamed and deleted, and the sudden stop tests pass.
 5. **In-place modification.** The application tests pass, offline included for a cached file.
 6. **First public release**, with the installer. It can come as soon as milestone 4 is reached.
-7. **Later.** Encryption and packs of small files, in an order to be chosen according to use.
+7. **Encryption**, chosen for each disk.
+8. **Later.** Packs of small files.

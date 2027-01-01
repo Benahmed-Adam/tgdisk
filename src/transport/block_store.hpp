@@ -13,6 +13,8 @@
 
 namespace tgdisk {
 
+class Cipher;
+
 // Values passed as is to TDLib, from 1 to 32.
 enum class Priority { prefetch = 8, journal = 16, interactive = 32 };
 
@@ -49,6 +51,8 @@ public:
     virtual Task<std::vector<StoredBlock>> list() = 0;
     // Abandons the running operations and refuses the next ones: without a network, they would wait forever.
     virtual void close() {}
+    // What decrypts the blocks given by read(), or nullptr if they are not encrypted.
+    virtual const Cipher* cipher() const { return nullptr; }
 };
 
 // META channel.
@@ -60,6 +64,8 @@ public:
     virtual Task<void> append(const std::string& name, const std::string& segment) = 0;
     // The last segments, from oldest to newest.
     virtual Task<std::vector<std::string>> segments(std::size_t limit = std::numeric_limits<std::size_t>::max()) = 0;
+    // The oldest segment, empty if there is none. That of an encrypted disk is its key record.
+    virtual Task<std::string> first() = 0;
 };
 
 }  // namespace tgdisk

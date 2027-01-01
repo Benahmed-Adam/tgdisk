@@ -2,6 +2,7 @@ find_package(Catch2 3 CONFIG REQUIRED)
 
 add_executable(tgdisk_tests
   unit/block_test.cpp
+  unit/cipher_test.cpp
   unit/config_test.cpp
   unit/file_system_test.cpp
   unit/local_socket_test.cpp

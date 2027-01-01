@@ -6,6 +6,7 @@
 #include <format>
 
 #include "codec/block.hpp"
+#include "codec/cipher.hpp"
 
 namespace tgdisk {
 
@@ -19,8 +20,11 @@ bool frames_valid(View frames, View hashes) {
 }
 
 Bytes read_hashes(BlockStore& data, const BlockRef& block, const Id& file_id, std::uint32_t block_index, Priority priority) {
-    const auto size = static_cast<std::uint32_t>(frame_count(block.data_size) * hash_size + footer_size);
-    auto trailer = parse_trailer(data.read(block.message_id, block.data_size, size, priority).get());
+    const auto* cipher = data.cipher();
+    const auto size = static_cast<std::uint32_t>(frame_count(block.data_size) * hash_size + footer_size + (cipher ? Cipher::overhead : 0));
+    auto bytes = data.read(block.message_id, block.data_size, size, priority).get();
+    if (cipher) bytes = cipher->open(sealed_trailer, bytes, block.uid);
+    auto trailer = parse_trailer(bytes);
     if (trailer.footer.file_id != file_id || trailer.footer.block_index != block_index ||
         trailer.footer.data_size != block.data_size)
         throw Error(std::format("block {} belongs to another file", hex(block.uid)));
@@ -33,6 +37,7 @@ Bytes read_frames(BlockStore& data, const BlockRef& block, std::uint32_t first, 
         std::min<std::uint64_t>(block.data_size - offset, std::uint64_t{count} * FrameCodec::frame_payload));
     for (int attempt = 0; attempt < 2; ++attempt) {
         auto bytes = data.read(block.message_id, offset, size, priority).get();
+        if (const auto* cipher = data.cipher()) cipher->crypt(block.uid, offset, bytes);
         if (bytes.size() == size && frames_valid(bytes, View(block.frame_hashes).subspan(first * hash_size))) return bytes;
         spdlog::warn("block {}: corrupted frame, trying again", hex(block.uid));
     }
