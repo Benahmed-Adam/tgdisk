@@ -31,6 +31,22 @@ TEST_CASE("the window reads the status of the daemon") {
     for (const auto* text : {"", "\n", "T:  ", "T:  x", "T:  x:", "    alone", "Telegram: "}) CHECK_NOTHROW(parse_status(text));
 }
 
+TEST_CASE("the recovery code leaves the output that the window may show") {
+    std::string output = "The passphrase of \"Café\" will be asked once\nPassphrase, at least 12 characters: The same again: \n"
+                         "Recovery code of \"Café\", shown only this once:\n\n  ABCD-0123\n\nWrite it down.\n\nno network\n";
+    const auto recovery = take_recovery(output);
+    REQUIRE(recovery);
+    CHECK(recovery->title == "Recovery code of \"Café\"");
+    CHECK(recovery->code == "ABCD-0123");
+    CHECK(output == "no network\n");
+    CHECK_FALSE(take_recovery(output));
+    CHECK(output == "no network\n");
+
+    std::string cut = "Recovery code of \"A\", shown only this once:\n\n  ABCD";
+    REQUIRE(take_recovery(cut));
+    CHECK(cut.empty());
+}
+
 TEST_CASE("the window unmounts the disks for a change, and mounts them again") {
     std::vector<std::string> ran;
     bool mounted = true, change_works = true, mount_works = true;

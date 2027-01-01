@@ -91,7 +91,7 @@ std::optional<Key> saved_key(const fs::path& folder) {
 
 void encrypt(std::unique_ptr<BlockStore>& data, std::unique_ptr<MetaLog>& meta, const fs::path& folder) {
     const auto key = saved_key(folder);
-    if (!key) throw Error("its key is not on this computer: run \"tgdisk login\" and type its passphrase");
+    if (!key) throw Error("its key is not on this computer: run \"tgdisk unlock\" and type its passphrase");
     const auto cipher = std::make_shared<const Cipher>(*key);
     data = std::make_unique<EncryptedStore>(std::move(data), cipher);
     meta = std::make_unique<EncryptedMetaLog>(std::move(meta), cipher);

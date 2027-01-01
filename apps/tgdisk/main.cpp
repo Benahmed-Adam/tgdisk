@@ -75,7 +75,7 @@ Stores open_channels(const Context& context, const DiskConfig& disk, std::shared
 
 Stores open_stores(const Context& context, const DiskConfig& disk, const std::shared_ptr<TelegramClient>& client = {}) {
     if (disk.encrypted && !saved_key(context.folder(disk)))
-        throw Error(std::format("the key of \"{}\" is not on this computer: run \"tgdisk login\" and type its passphrase", disk.name));
+        throw Error(std::format("the key of \"{}\" is not on this computer: run \"tgdisk unlock\" and type its passphrase", disk.name));
     auto stores = open_channels(context, disk, client);
     if (disk.encrypted) encrypt(stores.data, stores.meta, context.folder(disk));
     return stores;
@@ -83,15 +83,12 @@ Stores open_stores(const Context& context, const DiskConfig& disk, const std::sh
 
 // Locks a new disk. Its channels must be empty.
 void create_key(const Context& context, const DiskConfig& disk, MetaLog& meta) {
-    constexpr std::size_t shortest = 12;
     std::cerr << std::format("The passphrase of \"{}\" will be asked once on each computer. Choose several words that nobody would guess:\n"
                              "whoever has the Telegram account can try as many as they like.\n", disk.name);
     std::string passphrase;
     for (;;) {
-        passphrase = ask(std::format("Passphrase, at least {} characters", shortest), true);
-        // Bytes that start a character in UTF-8.
-        const auto count = std::ranges::count_if(passphrase, [](char c) { return (c & 0xC0) != 0x80; });
-        if (static_cast<std::size_t>(count) < shortest) std::cerr << "Too short.\n";
+        passphrase = ask(std::format("Passphrase, at least {} characters", shortest_passphrase), true);
+        if (!long_enough(passphrase)) std::cerr << "Too short.\n";
         else if (ask("The same again", true) == passphrase) break;
         else std::cerr << "They are different.\n";
     }
@@ -327,10 +324,10 @@ void bench(Index& index, BlockStore& data, const TgPath& path) {
               << std::format("Target (over 20 Mbit/s, 95% of seeks under 2 s): {}\n", reached ? "met" : "missed");
 }
 
-// A window opened only for this program closes with it: leave time to read.
+// A window opened only for this program closes with it: leave time to read. tgdiskw gives it a hidden one, and types nothing.
 int finish(int code, bool always) {
-    DWORD process = 0;
-    if ((code != 0 || always) && GetConsoleProcessList(&process, 1) == 1) {
+    DWORD process = 0, mode = 0;
+    if ((code != 0 || always) && GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) && GetConsoleProcessList(&process, 1) == 1) {
         std::cout << "\nPress Enter to close this window." << std::flush;
         std::cin.clear();
         std::string line;
@@ -367,6 +364,8 @@ int main(int argc, char** argv) {
     auto* new_letter = set->add_option("--letter", disk.letter, "New drive letter, such as T:");
     auto* remove = app.add_subcommand("delete", "Deletes a disk and all its files, here and on Telegram");
     remove->add_option("name", chosen)->required();
+    auto* unlock = app.add_subcommand("unlock", "Asks again for the passphrase of an encrypted disk, when its key is no longer here");
+    unlock->add_option("name", chosen, "Name of the disk, needed when there are several");
     auto* disks = app.add_subcommand("disks", "Lists the disks");
     auto* mount_disks = app.add_subcommand("mount", "Mounts all the disks");
     auto* unmount = app.add_subcommand("unmount", "Unmounts all the disks");
@@ -460,6 +459,13 @@ int main(int argc, char** argv) {
         const auto& target = context.disk(chosen);
         if (*remove) {
             delete_disk(context, target);
+            return 0;
+        }
+        if (*unlock) {
+            const auto record = open_channels(context, target).meta->first().get();
+            if (!is_key_record(record)) throw Error(std::format("the disk \"{}\" is not encrypted", target.name));
+            fetch_key(context, target, record);
+            std::cout << std::format("Disk \"{}\" unlocked.\n", target.name);
             return 0;
         }
         const auto index_file = context.folder(target) / "index.db";

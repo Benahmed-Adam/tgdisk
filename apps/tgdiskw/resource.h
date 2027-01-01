@@ -11,6 +11,9 @@
 #define DIALOG_DISK 101
 #define DIALOG_DELETE 102
 #define DIALOG_RESTORE 103
+#define DIALOG_PASSPHRASE 104
+#define DIALOG_UNLOCK 105
+#define DIALOG_RECOVERY 106
 
 #define ID_LIST 1000
 #define ID_DETAILS 1001
@@ -30,7 +33,12 @@
 #define ID_LETTER 1023
 #define ID_UNDERSTOOD 1024
 #define ID_ALL 1025
+#define ID_ENCRYPT 1026
+#define ID_PASSPHRASE 1027
+#define ID_AGAIN 1028
+#define ID_REVEAL 1029
 
 #define ID_SHOW 1030
 #define ID_EXIT 1031
+#define ID_CODE 1032
 #define ID_FIRST_DISK 1100  // one per disk, in the menu of the icon
