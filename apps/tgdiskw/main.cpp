@@ -832,6 +832,7 @@ void finished(const Done& done) {
         text = "A disk with this name already exists, and it is encrypted: tick \"Encrypt its files\" and type its passphrase.";
     if (text.find("run \"tgdisk takeover\"") != std::string::npos)
         text = "Another computer was the last to write to this disk. If it has finished, mount the disks, then choose \"Take over\".";
+    text = name_buttons(std::move(text));
     if (!done.outcome.done) {
         const auto title = done.job.title + " failed";
         if (IsWindowVisible(window)) dialog(title, text, nullptr, TD_ERROR_ICON);

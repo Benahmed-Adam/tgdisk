@@ -2,12 +2,36 @@
 
 #include <algorithm>
 #include <string_view>
+#include <utility>
 
 namespace tgdisk {
 
-Status parse_status(const std::string& text) {
-    constexpr std::string_view connection = "Telegram: ", cache = "Cache: ", takeover = "run \"tgdisk takeover\" here", waiting = "waiting to be sent: ", not_mounted = "not mounted, ",
-                               used = " used of ", read_only = ", read-only";
+namespace {
+constexpr std::string_view take_over = "choose \"Take over\"";
+}
+
+std::string name_buttons(std::string text) {
+    // The longest first: some contain the start of others.
+    constexpr std::pair<std::string_view, std::string_view> names[] = {
+        {"Run \"tgdisk unmount\", then \"tgdisk login\"", "Choose \"Log in\" to add it"},
+        {"run \"tgdisk login\" again", "choose \"Log in\""},
+        {"run \"tgdisk login\"", "choose \"Log in\""},
+        {"run \"tgdisk takeover\" here", take_over},
+        {"run \"tgdisk unlock\"", "choose \"Unlock\""},
+        {"run \"tgdisk create\"", "choose \"New disk\""},
+        {"with \"tgdisk set\"", "with \"Change\""},
+        {"\"tgdisk set\" makes", "\"Change\" makes"},
+    };
+    for (const auto& [command, button] : names)
+        for (auto at = text.find(command); at != text.npos; at = text.find(command, at + button.size()))
+            text.replace(at, command.size(), button);
+    return text;
+}
+
+Status parse_status(const std::string& answer) {
+    const auto text = name_buttons(answer);
+    constexpr std::string_view connection = "Telegram: ", cache = "Cache: ", waiting = "waiting to be sent: ",
+                               not_mounted = "not mounted, ", used = " used of ", read_only = ", read-only";
     Status status;
     DiskStatus* disk = nullptr;
     for (std::size_t start = 0; start < text.size();) {
@@ -18,13 +42,9 @@ Status parse_status(const std::string& text) {
             status.connection = line.substr(connection.size());
         } else if (line.starts_with("    ") && disk) {
             line.remove_prefix(4);
-            auto problem = std::string(line);
-            if (const auto at = problem.find(takeover); at != problem.npos) {
-                disk->other_writer = true;
-                problem.replace(at, takeover.size(), "choose \"Take over\"");  // its button in the window
-            }
+            if (line.find(take_over) != line.npos) disk->other_writer = true;
             if (line.starts_with(waiting)) disk->waiting = line.substr(waiting.size());
-            else disk->problem += (disk->problem.empty() ? "" : "\n") + problem;
+            else disk->problem += (disk->problem.empty() ? "" : "\n") + std::string(line);
         } else if (line.size() > 4 && line.substr(1, 3) == ":  ") {
             disk = &status.disks[std::string(line.substr(0, 2))];
             // A disk name has no colon.

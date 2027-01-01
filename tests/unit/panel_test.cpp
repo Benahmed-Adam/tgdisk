@@ -31,9 +31,17 @@ TEST_CASE("the window reads the status of the daemon") {
     CHECK(status.cache == "1.0 GB of 20.0 GB");
     CHECK_FALSE(status.disks.at("V:").mounted);
     CHECK(status.disks.at("V:").problem == "V: is already in use on this computer");
-    CHECK(status.others == "Not on this computer yet: Music. Run \"tgdisk unmount\", then \"tgdisk login\".\n");
+    CHECK(status.others == "Not on this computer yet: Music. Choose \"Log in\" to add it.\n");
 
     for (const auto* text : {"", "\n", "T:  ", "T:  x", "T:  x:", "    alone", "Telegram: "}) CHECK_NOTHROW(parse_status(text));
+}
+
+TEST_CASE("the window names its buttons instead of the commands") {
+    CHECK(name_buttons("T: is already in use: choose another letter with \"tgdisk set\"") ==
+          "T: is already in use: choose another letter with \"Change\"");
+    CHECK(name_buttons("session revoked: run \"tgdisk login\" again\nrun \"tgdisk login\"") ==
+          "session revoked: choose \"Log in\"\nchoose \"Log in\"");
+    CHECK(name_buttons("damaged index: run \"tgdisk rebuild\"") == "damaged index: run \"tgdisk rebuild\"");  // no button
 }
 
 TEST_CASE("the recovery code leaves the output that the window may show") {
