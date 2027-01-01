@@ -62,6 +62,7 @@ private:
     void run();
     Clock::time_point work();
     void flush();
+    void checkpoint();
     void send(const StagedFile& staged);
     bool current(const StagedFile& staged);
 
@@ -72,7 +73,9 @@ private:
     MetaLog& meta_;
     const WriteOptions options_;
     const Events events_;
-    std::optional<Clock::time_point> flush_at_;  // only used by the thread
+    // Only used by the thread.
+    std::optional<Clock::time_point> flush_at_;
+    std::optional<std::size_t> since_checkpoint_;  // segments, unknown until the first count
 
     std::mutex mutex_;  // guards what follows. Taken after index_mutex_
     std::condition_variable changed_;

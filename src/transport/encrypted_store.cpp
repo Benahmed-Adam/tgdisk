@@ -73,6 +73,13 @@ Task<std::vector<std::string>> EncryptedMetaLog::segments(std::size_t limit) {
     });
 }
 
+Task<std::string> EncryptedMetaLog::checkpoint() {
+    return defer([this] {
+        const auto sealed = inner_->checkpoint().get();
+        return sealed.empty() ? sealed : text(cipher_->open(journal, view(sealed)));
+    });
+}
+
 void save_key(const fs::path& folder, const Key& key) { write_file(folder / "key", text(protect(key))); }
 
 std::optional<Key> saved_key(const fs::path& folder) {

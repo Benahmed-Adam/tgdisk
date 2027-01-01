@@ -112,8 +112,8 @@ void sync(Index& index, MetaLog& meta) {
     sync(index, mutex, meta);
 }
 
-std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta) {
-    for (std::size_t limit = 1;; limit *= 8) {
+std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta, std::size_t limit) {
+    for (;; limit *= 8) {
         const auto segments = meta.segments(limit).get();
         std::vector<std::string> records;
         for (const auto& segment : segments)
@@ -131,6 +131,16 @@ std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta) {
         }
         return index.head().seq - before;
     }
+}
+
+void add_checkpoint(Index& index, std::mutex& mutex, MetaLog& meta) {
+    std::string name, records;
+    {
+        const std::lock_guard lock(mutex);
+        name = std::format("{:012}{}", index.published_seq(), checkpoint_suffix);
+        for (const auto& record : index.published()) records += record + '\n';
+    }
+    meta.append(name, records).get();
 }
 
 namespace {
@@ -185,7 +195,6 @@ void set_aside(const fs::path& staging) {
 
 }  // namespace
 
-// shortcut: reads all of META again, without checkpoints; add them before the journal reaches a few thousand segments.
 void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     std::optional<Index> old;
     if (fs::exists(index_file)) {
@@ -204,19 +213,36 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     auto fresh = index_file, previous = index_file;
     fresh += ".new";
     previous += ".old";
-    for (const auto* suffix : {"", "-wal", "-shm"}) fs::remove(fs::path(fresh) += suffix);
-    std::set<BlockUid> missing;
-    {
-        Index index(fresh);
-        index.transaction([&] {
-            for (const auto& segment : meta.segments().get())
-                for (const auto& record : lines(segment)) index.apply(record, true);
+    std::optional<Index> index;
+    const auto start = [&] {
+        index.reset();
+        for (const auto* suffix : {"", "-wal", "-shm"}) fs::remove(fs::path(fresh) += suffix);
+        index.emplace(fresh);
+    };
+    const auto replay = [&](const std::vector<std::string>& segments) {
+        index->transaction([&] {
+            for (const auto& segment : segments)
+                for (const auto& record : lines(segment)) index->apply(record, true);
         });
-        missing = index.block_uids();
-        spdlog::info("{} operations replayed", index.head().seq);
-        if (old) keep_unsent(*old, index);
-        else set_aside(index_file.parent_path() / "staging");
+    };
+    start();
+    try {
+        if (const auto checkpoint = meta.checkpoint().get(); !checkpoint.empty()) {
+            replay({checkpoint});
+            // One segment more than needed: the last one the checkpoint repeats must be the same on both sides.
+            std::mutex mutex;
+            catch_up(*index, mutex, meta, meta.since_checkpoint().get() + 1);
+        }
+    } catch (const std::exception& error) {
+        spdlog::warn("checkpoint ignored, the whole journal is read: {}", error.what());
+        start();
     }
+    if (index->head().seq == 0) replay(meta.segments().get());
+    auto missing = index->block_uids();
+    spdlog::info("{} operations replayed", index->head().seq);
+    if (old) keep_unsent(*old, *index);
+    else set_aside(index_file.parent_path() / "staging");
+    index.reset();
     old.reset();
     rename_database(index_file, previous);
     rename_database(fresh, index_file);

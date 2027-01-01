@@ -31,7 +31,12 @@ void sync(Index& index, MetaLog& meta);
 
 // Applies to the index what META has published since, without publishing anything. Returns the number of operations added,
 // and throws WriteRefused if the two have diverged. `mutex` guards the index and stays free during exchanges with META.
-std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta);
+// `limit`: how many segments to read at first, more if they do not reach back to what the index knows.
+std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta, std::size_t limit = 1);
+
+// Repeats on META, in a single message, all that was published: a rebuild then reads it instead of each segment. Nothing is
+// removed, and a rebuild does without it if it is damaged.
+void add_checkpoint(Index& index, std::mutex& mutex, MetaLog& meta);
 
 // Replaces the index with the one META describes, and reports the blocks missing or orphaned on DATA. Files not sent yet, in
 // the "staging" folder next to the index, are kept.

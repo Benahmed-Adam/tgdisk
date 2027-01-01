@@ -37,6 +37,8 @@ public:
 
     Task<void> append(const std::string& name, const std::string& segment) override;
     Task<std::vector<std::string>> segments(std::size_t limit) override;
+    Task<std::string> checkpoint() override;
+    Task<std::size_t> since_checkpoint() override { return inner_->since_checkpoint(); }
     Task<std::string> first() override { return inner_->first(); }
     Task<void> replace_first(const std::string& name, const std::string& segment) override { return inner_->replace_first(name, segment); }
 
