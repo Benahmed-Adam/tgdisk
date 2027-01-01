@@ -162,6 +162,8 @@ Planned: a checkpoint, a compressed copy of the database, published then pinned 
 
 A deletion removes the entry from the tree and makes the generation `OBSOLETE`. A block is erased from DATA after 7 days (default), when no kept generation uses it any more and the `purge` record is published. An orphan waits for the same time. `tgdisk gc` does it, never the daemon.
 
+`tgdisk delete` removes a whole disk, after the word "delete" has been typed. It first checks that the two channels have the title of this disk, since their identifiers come from a file that can be changed by hand. It then deletes DATA, META, the local folders and, last, the section of the configuration: after an interruption, the same command finishes the work.
+
 ## Telegram transport
 
 tgdisk uses TDLib with a dedicated user account. The public Bot API is too limited for 256 MiB blocks.
@@ -248,7 +250,7 @@ The installer offers to start the daemon when the user signs in, with a shortcut
 |---|---|---|
 | `tgdisk setup` | Guided login, creation of a disk and mounting | |
 | `tgdisk login` | Logs the dedicated account in, and adds the disks it already has | 1 |
-| `tgdisk create`, `set`, `disks` | Creates, changes and lists the disks | |
+| `tgdisk create`, `set`, `disks`, `delete` | Creates, changes, lists and deletes the disks | |
 | `tgdisk put`, `get`, `ls` | Uploads, downloads and lists, without mounting | 1 |
 | `tgdisk rebuild` | Rebuilds the index from META | 1 |
 | `tgdisk bench` | Measures throughput and seek latency | 2 |

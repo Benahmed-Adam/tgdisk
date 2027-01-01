@@ -110,6 +110,35 @@ void create(const Context& context, DiskConfig disk, std::shared_ptr<TelegramCli
     std::cout << std::format("Disk \"{}\" ready: {} on {}\n", disk.name, size_text(disk.size), disk.letter);
 }
 
+// Once started, it can be run again until it succeeds: the disk leaves the configuration last.
+void delete_disk(const Context& context, const DiskConfig& disk) {
+    const auto text = remove_disk(context.config_file, disk.name);  // fails before anything is deleted
+    const auto client = context.local_store.empty() ? connect(context.config) : nullptr;
+    std::cout << std::format("Disk \"{}\", {}", disk.name, disk.letter);
+    if (const auto index_file = context.folder(disk) / "index.db"; fs::exists(index_file)) {
+        try {
+            Index index(index_file);
+            std::cout << std::format(": {} used", size_text(index.total_size()));
+            if (const auto unsent = index.staged().size(); unsent > 0)
+                std::cout << std::format(", {} file{} never sent", unsent, unsent == 1 ? "" : "s");
+        } catch (const std::exception& error) {
+            spdlog::warn("{}", error.what());  // a damaged index must not prevent the deletion
+        }
+    }
+    std::cout << "\nAll its files will be erased from Telegram, for every computer, and from this one. This cannot be undone.\n"
+              << std::flush;
+    if (ask("Type \"delete\" to confirm", false) != "delete") throw Error("nothing was deleted");
+    if (client) {
+        if (client->delete_disk(disk) == 0) std::cout << "Its channels were no longer on this Telegram account.\n";
+    } else {
+        fs::remove_all(fs::path(context.local_store) / fs::path(disk.name));
+    }
+    fs::remove_all(context.folder(disk));
+    fs::remove_all(context.config.cache_dir / "disks" / fs::path(disk.name));
+    save_config(context.config_file, text);
+    std::cout << std::format("Disk \"{}\" deleted.\n", disk.name);
+}
+
 // Adds the disks created on other computers, and takes the sizes changed there.
 void find_disks(Context& context, const std::shared_ptr<TelegramClient>& client) {
     for (auto& found : client ? client->disks() : local_disks(context.local_store)) {
@@ -257,6 +286,8 @@ int main(int argc, char** argv) {
     set->add_option("name", chosen)->required();
     auto* new_size = set->add_option("--size", size, "New size, such as 500MB, 100GB or 2TB");
     auto* new_letter = set->add_option("--letter", disk.letter, "New drive letter, such as T:");
+    auto* remove = app.add_subcommand("delete", "Deletes a disk and all its files, here and on Telegram");
+    remove->add_option("name", chosen)->required();
     auto* disks = app.add_subcommand("disks", "Lists the disks");
     auto* mount_disks = app.add_subcommand("mount", "Mounts all the disks");
     auto* unmount = app.add_subcommand("unmount", "Unmounts all the disks");
@@ -341,6 +372,10 @@ int main(int argc, char** argv) {
         }
 
         const auto& target = context.disk(chosen);
+        if (*remove) {
+            delete_disk(context, target);
+            return 0;
+        }
         const auto index_file = context.folder(target) / "index.db";
         if (*set) {
             if (!*new_size && !*new_letter) throw Error("nothing to change: give --size or --letter");

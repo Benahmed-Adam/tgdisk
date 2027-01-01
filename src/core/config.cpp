@@ -175,6 +175,36 @@ std::string change_disk(const fs::path& file, const std::string& name, std::opti
     return text;
 }
 
+std::string remove_disk(const fs::path& file, const std::string& name) {
+    auto text = read_text(file);
+    const auto before = read_config(text, file).disks.size();
+    const auto table = parse(text, file);
+    for (std::size_t i = 0; i < before; ++i) {
+        const auto& disk = *table["disks"][i].as_table();
+        if (name_key(disk["name"].value_or("")) != name_key(name)) continue;
+        const auto first = disk.source().begin.line;
+        auto last = first;
+        for (const auto& [key, setting] : disk) last = std::max(last, setting.source().end.line);
+        const auto start_of = [&](auto line) {
+            std::size_t start = 0;
+            for (; line > 1 && start < text.size(); --line) start = std::min(text.find('\n', start), text.size() - 1) + 1;
+            return start;
+        };
+        // The blank line that separated it from the next section goes too.
+        const auto start = start_of(first), end = std::min(text.find_first_not_of("\r\n", start_of(last + 1)), text.size());
+        text.erase(start, end - start);
+        try {
+            const auto left = read_config(text, file).disks;
+            const auto same = [&](const DiskConfig& other) { return name_key(other.name) == name_key(name); };
+            if (left.size() == before - 1 && std::ranges::none_of(left, same)) return text;
+        } catch (const Error&) {
+            // Written another way than by tgdisk.
+        }
+        throw Error(std::format("{}: remove the disk \"{}\" by hand", utf8(file), name));
+    }
+    throw Error(std::format("no disk named \"{}\"", name));
+}
+
 void save_config(const fs::path& file, const std::string& text) {
     fs::create_directories(fs::absolute(file).parent_path());
     write_file(file, text);
