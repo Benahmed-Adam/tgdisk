@@ -162,6 +162,8 @@ Planned: a checkpoint, a compressed copy of the database, published then pinned 
 
 A deletion removes the entry from the tree and makes the generation `OBSOLETE`. A block is erased from DATA after 7 days (default), when no kept generation uses it any more and the `purge` record is published. An orphan waits for the same time. `tgdisk gc` does it, never the daemon.
 
+Until then, `tgdisk restore` publishes the last generation of a deleted file again, as a new generation made of the same blocks: nothing is sent but the journal record, an ordinary `publish`. The index does not keep the path of a deleted file, which is read from the record that removed it. A path taken since is never overwritten.
+
 `tgdisk delete` removes a whole disk, after the word "delete" has been typed. It first checks that the two channels have the title of this disk, since their identifiers come from a file that can be changed by hand. It then deletes DATA, META, the local folders and, last, the section of the configuration: after an interruption, the same command finishes the work.
 
 ## Telegram transport
@@ -261,6 +263,7 @@ The installer offers to start tgdisk when the user signs in, with a shortcut in 
 | `tgdisk mount`, `unmount`, `status` | Mounts or unmounts the disks, shows their state | 3 |
 | `tgdisk verify [--deep]` | Checks that the blocks are present, and their contents with `--deep` | 4 |
 | `tgdisk gc [--dry-run]` | Erases expired generations and orphans | 4 |
+| `tgdisk restore [paths]` | Lists the deleted files that can come back, or brings some back | |
 | `tgdisk takeover` | Gives this computer the right to write | 4 |
 
 The journal contains the identifier of the machine that writes. If the last segment comes from another machine, tgdisk mounts read-only until a `tgdisk takeover`. This rule avoids a mistake, but does not protect against two daemons active at the same moment.

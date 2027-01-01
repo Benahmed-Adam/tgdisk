@@ -10,6 +10,7 @@
 #define DIALOG_MAIN 100
 #define DIALOG_DISK 101
 #define DIALOG_DELETE 102
+#define DIALOG_RESTORE 103
 
 #define ID_LIST 1000
 #define ID_DETAILS 1001
@@ -21,12 +22,14 @@
 #define ID_CLEAN 1014
 #define ID_MOUNT 1015
 #define ID_LOGIN 1016
+#define ID_RESTORE 1017
 
 #define ID_NAME 1020
 #define ID_SIZE 1021
 #define ID_UNIT 1022
 #define ID_LETTER 1023
 #define ID_UNDERSTOOD 1024
+#define ID_ALL 1025
 
 #define ID_SHOW 1030
 #define ID_EXIT 1031

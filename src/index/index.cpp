@@ -121,12 +121,15 @@ std::optional<File> Index::file(const TgPath& path) {
 }
 
 std::optional<File> Index::file(std::int64_t ino) {
-    Statement row(db_.get(), R"(
-        SELECT i.file_id, g.gen, g.size
-        FROM inodes i JOIN generations g ON g.file_id = i.file_id AND g.gen = i.current_gen WHERE i.ino = ?)",
-                  ino);
+    Statement row(db_.get(), "SELECT file_id, current_gen FROM inodes WHERE ino = ? AND current_gen IS NOT NULL", ino);
     if (!row.step()) return std::nullopt;
-    File file{row.id(0), row.integer(1), static_cast<std::uint64_t>(row.integer(2)), {}};
+    return generation(row.id(0), row.integer(1));
+}
+
+File Index::generation(const Id& file_id, std::int64_t gen) {
+    Statement row(db_.get(), "SELECT size FROM generations WHERE file_id = ? AND gen = ?", file_id, gen);
+    if (!row.step()) throw Error("version missing from the index");
+    File file{file_id, gen, static_cast<std::uint64_t>(row.integer(0)), {}};
     Statement block(db_.get(), R"(
         SELECT block_uid, message_id, data_size, frame_hashes FROM generation_blocks JOIN blocks USING (block_uid)
         WHERE file_id = ? AND gen = ? ORDER BY block_index)",
@@ -142,6 +145,32 @@ std::vector<std::pair<std::int64_t, File>> Index::files() {
     for (Statement row(db_.get(), "SELECT ino FROM inodes WHERE current_gen IS NOT NULL ORDER BY ino"); row.step();)
         all.emplace_back(row.integer(0), file(row.integer(0)).value());
     return all;
+}
+
+std::vector<DeletedFile> Index::deleted() {
+    // The tree forgets the name of a deleted file: it comes from the operation of the journal that removed it, found by its time.
+    Statement row(db_.get(), R"(
+        WITH records AS MATERIALIZED (SELECT CAST(record AS TEXT) AS r FROM journal),
+        removals AS MATERIALIZED (
+            SELECT r->>'time_ns' AS time_ns, iif(r->>'op' = 'delete', r->>'path', r->>'to') AS path
+            FROM records WHERE r->>'op' IN ('delete', 'rename')),
+        contents AS MATERIALIZED (
+            SELECT unhex(r->>'file_id') AS file_id, r->>'gen' AS gen, r->>'mtime_ns' AS mtime_ns
+            FROM records WHERE r->>'op' = 'publish')
+        SELECT path, obsolete_ns, mtime_ns, g.file_id, g.gen, size
+        FROM generations g JOIN removals ON time_ns = obsolete_ns JOIN contents USING (file_id, gen)
+        WHERE state = 'OBSOLETE' AND size > 0 AND gen = (SELECT max(gen) FROM generations WHERE file_id = g.file_id)
+          AND NOT EXISTS (SELECT 1 FROM inodes WHERE file_id = g.file_id)
+        ORDER BY obsolete_ns DESC)");
+    std::vector<DeletedFile> files;
+    std::set<std::string> known;
+    while (row.step()) {
+        auto path = TgPath::parse(row.text(0));
+        if (known.insert(name_key(path.str())).second)
+            files.push_back({std::move(path), row.integer(1), row.integer(2), row.id(3), row.integer(4),
+                             static_cast<std::uint64_t>(row.integer(5))});
+    }
+    return files;
 }
 
 std::optional<TgPath> Index::path(std::int64_t ino) {

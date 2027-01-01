@@ -169,6 +169,13 @@ void list_disks(const Context& context) {
                                  size_text(Index(context.folder(disk) / "index.db").total_size()), size_text(disk.size));
 }
 
+void list_deleted(Index index) {
+    const auto files = index.deleted();
+    if (files.empty()) std::cout << "No deleted file to restore.\n";
+    for (const auto& file : files)
+        std::cout << std::format("{}  {:>9}  {}\n", local_time(file.time_ns), size_text(file.size), file.path.str());
+}
+
 void mount(const Context& context, const fs::path& socket, const std::string& config_file) {
     if (const auto status = ask_server(socket, "status")) {
         std::cout << "Already mounted.\n" << *status;
@@ -314,6 +321,9 @@ int main(int argc, char** argv) {
     check->add_flag("--deep", deep, "Downloads everything to check the contents too");
     auto* gc = on_disk("gc", "Erases from Telegram the files deleted or replaced long enough ago");
     gc->add_flag("--dry-run", dry_run, "Only says what would be erased");
+    std::vector<std::string> paths;
+    auto* restore_files = on_disk("restore", "Lists the deleted files that can come back, or brings some back");
+    restore_files->add_option("paths", paths, "Files or folders to bring back, / for everything, - to read them from the input");
     auto* takeover = on_disk("takeover", "Lets this computer write to a disk last used on another one");
     auto* bench_disk = on_disk("bench", "Measures throughput and seek latency in a file already uploaded");
     bench_disk->add_option("remote", remote)->required();
@@ -336,6 +346,10 @@ int main(int argc, char** argv) {
             for (const auto& entry : Index(context.folder(context.disk(chosen)) / "index.db").list(TgPath::parse(remote)))
                 std::cout << std::format("{:>15}  {}{}\n", entry.directory ? "-" : std::to_string(entry.size), entry.name,
                                          entry.directory ? "/" : "");
+            return 0;
+        }
+        if (*restore_files && paths.empty()) {
+            list_deleted(Index(context.folder(context.disk(chosen)) / "index.db"));
             return 0;
         }
         const auto socket = config.data_dir / "run" / "tgdiskd.sock";
@@ -406,6 +420,16 @@ int main(int argc, char** argv) {
             const auto found = collect_garbage(index, *stores.data, *stores.meta, writer, config.retention_days, dry_run);
             std::cout << std::format("{} {} block{} of deleted or replaced files and {} of interrupted uploads.\n",
                                      dry_run ? "To erase:" : "Erased:", found.expired, found.expired == 1 ? "" : "s", found.orphans);
+        } else if (*restore_files) {
+            std::vector<TgPath> wanted;
+            if (paths == std::vector<std::string>{"-"}) {  // the window may send more than a command line can hold
+                paths.clear();
+                for (std::string line; std::getline(std::cin, line);)
+                    if (!line.empty()) paths.push_back(line);
+            }
+            for (const auto& path : paths) wanted.push_back(TgPath::parse(path));
+            const auto count = restore(index, *stores.meta, wanted, writer, target.size);
+            std::cout << std::format("{} file{} restored.\n", count, count == 1 ? "" : "s");
         } else if (*takeover) {
             take_over(index, *stores.meta, writer);
             std::cout << std::format("This computer can now write to \"{}\". Do not use the other one before unmounting here.\n",
