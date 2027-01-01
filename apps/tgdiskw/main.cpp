@@ -793,10 +793,10 @@ void finished(const Done& done) {
     auto text = output.substr(output.size() - std::min<std::size_t>(output.size(), 1500));
     text.erase(text.find_last_not_of('\n') + 1);
     if (text.find("no Telegram session") != std::string::npos) text = "You are not logged in to Telegram yet: choose \"Log in\" first.";
-    if (text.find("It does not open this disk") != std::string::npos) 
+    if (text.find("It does not open this disk") != std::string::npos)
         text = done.job.title.starts_with("Creating") ? "A disk with this name already exists, and this passphrase does not open it."
                                                       : "This passphrase does not open the disk.";
-    if (text.find("it needs its passphrase") != std::string::npos) 
+    if (text.find("it needs its passphrase") != std::string::npos)
         text = "A disk with this name already exists, and it is encrypted: tick \"Encrypt its files\" and type its passphrase.";
     if (!done.outcome.done) {
         const auto title = done.job.title + " failed";
