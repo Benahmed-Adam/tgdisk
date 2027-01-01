@@ -1,5 +1,9 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1,4"  # GitHub deletes a cache unused for 7 days, and compiling TDLib again takes half an hour
 permissions:
   contents: read
 
@@ -22,16 +26,22 @@ jobs:
       - run: choco install winfsp -y --no-progress
 
       # TDLib takes long to compile: the dependencies are kept from one run to the next, even if what follows fails.
-      - uses: actions/cache/restore@v6
+      - id: restored
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/vcpkg/archives
-          key: vcpkg-windows-${{ github.run_id }}
+          key: vcpkg-windows-
           restore-keys: vcpkg-windows-
       - run: cmake --preset windows
-      - uses: actions/cache/save@v6
+      # The key follows the contents: saved again only if something was compiled.
+      - id: archives
+        shell: bash
+        run: echo "key=vcpkg-windows-$(cd ~/AppData/Local/vcpkg/archives && find . -name '*.zip' | sort | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - if: steps.archives.outputs.key != steps.restored.outputs.cache-matched-key
+        uses: actions/cache/save@v6
         with:
           path: ~/AppData/Local/vcpkg/archives
-          key: vcpkg-windows-${{ github.run_id }}
+          key: ${{ steps.archives.outputs.key }}
 
       - run: cmake --build --preset windows
       - run: ctest --preset windows
