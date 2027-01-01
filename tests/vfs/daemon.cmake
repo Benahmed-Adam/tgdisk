@@ -187,6 +187,16 @@ expect("tgdisk login")
 tgdisk(0 unmount)
 set(store --local-store channels)
 
+# Key missing: the other disks are mounted, and the passphrase brings this one back.
+file(REMOVE "${WORK}/dåta/disks/Second/key")
+tgdisk(0 mount)
+expect("${second}  Second: not mounted, its key is not on this computer")
+if(NOT EXISTS "${disk}/")
+  stop("a locked disk prevents the others from mounting")
+endif()
+tgdisk(0 unmount)
+tgdisk(0 unlock Second INPUT_FILE "${WORK}/answer")
+
 # Letter taken: the other disks are mounted, and status says why this one is not.
 file(READ "${WORK}/config.toml" config)
 string(REPLACE "letter = \"${disk}\"" "letter = \"C:\"" config "${config}")

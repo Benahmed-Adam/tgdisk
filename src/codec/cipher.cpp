@@ -192,6 +192,11 @@ std::string recovery_code(const Key& key) {
     return out;
 }
 
+bool long_enough(std::string_view passphrase) {
+    // Bytes that start a character in UTF-8.
+    return std::ranges::count_if(passphrase, [](char c) { return (c & 0xC0) != 0x80; }) >= std::ptrdiff_t{shortest_passphrase};
+}
+
 std::optional<Key> parse_recovery_code(std::string_view text) {
     Bytes bytes(sizeof(Key) + checksum_size);
     std::size_t bit = 0;

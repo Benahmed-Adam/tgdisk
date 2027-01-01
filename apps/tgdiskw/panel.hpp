@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,5 +40,14 @@ enum class Remount {
 
 // Runs a command that is refused while the disks are mounted: unmounts them first, and mounts them again even if it fails.
 Outcome run_unmounted(const Run& run, const std::vector<std::string>& arguments, const std::string& input, Remount remount);
+
+// Printed once by "tgdisk create", for an encrypted disk.
+struct Recovery {
+    std::string title;  // names the disk
+    std::string code;
+};
+
+// Takes it out of `output`, with the questions that come before: an error message must not show it.
+std::optional<Recovery> take_recovery(std::string& output);
 
 }  // namespace tgdisk

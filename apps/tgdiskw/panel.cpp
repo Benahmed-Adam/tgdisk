@@ -54,4 +54,16 @@ Outcome run_unmounted(const Run& run, const std::vector<std::string>& arguments,
     return outcome;
 }
 
+std::optional<Recovery> take_recovery(std::string& output) {
+    const auto title = output.find("Recovery code of \"");
+    const auto title_end = output.find(", shown only", title), code = output.find("\n\n  ", title);
+    if (title == output.npos || title_end == output.npos || code == output.npos) return std::nullopt;
+    const auto code_end = std::min(output.find('\n', code + 4), output.size());
+    Recovery recovery{output.substr(title, title_end - title), output.substr(code + 4, code_end - code - 4)};
+    // One more paragraph says what the code is for.
+    const auto end = output.find("\n\n", std::min(code_end + 2, output.size()));
+    output.erase(0, end == output.npos ? end : end + 2);
+    return recovery;
+}
+
 }  // namespace tgdisk

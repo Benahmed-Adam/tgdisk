@@ -54,8 +54,9 @@ tgdisk delete Documents                         # for good, with all its files: 
 
 Without its passphrase, nobody can read the files of an encrypted disk, or their names and folders.
 
-- Choose the passphrase with `tgdisk create --encrypt` or `tgdisk setup`. Each disk can have its own, or the same as the others. The window does not create encrypted disks yet, but it mounts and manages them.
-- On another computer, `tgdisk login` or `tgdisk setup` asks for it once. Windows then keeps the key for your user, and the disks mount without asking anything.
+- Choose the passphrase in the window, or with `tgdisk create --encrypt` or `tgdisk setup`. Each disk can have its own, or the same as the others.
+- On another computer, "Log in" in the window, `tgdisk login` or `tgdisk setup` asks for it once. Windows then keeps the key for your user, and the disks mount without asking anything.
+- If Windows can no longer give the key, for example after it was installed again, the disk is "Locked": choose "Unlock" in the window, or run `tgdisk unlock`, and type the passphrase or the recovery code.
 - **Without the passphrase and the recovery code, and once no computer has the key any more, the files are lost.** Nobody can bring them back. The recovery code is shown once, when the disk is created: write it down.
 - Choose several words that nobody would guess. Whoever has the Telegram account can try as many passphrases as they like. The passphrase cannot be changed.
 - Telegram still sees the name and size of the disk, and the number, size and date of the blocks.

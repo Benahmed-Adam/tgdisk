@@ -263,7 +263,7 @@ The installer offers to start tgdisk when the user signs in, with a shortcut in 
 
 ## Icon and window
 
-`tgdiskw` shows an icon next to the clock and a window. It contains no logic of its own about the disks: every change runs `tgdisk.exe`, whose checks and tests then apply, and what it shows comes from the configuration, the index and the answer of the daemon to `status`. Commands refused while the disks are mounted are surrounded by `unmount` and `mount`, even if they fail. The login stays in a console, the only place where codes and passwords are typed.
+`tgdiskw` shows an icon next to the clock and a window. It contains no logic of its own about the disks: every change runs `tgdisk.exe`, whose checks and tests then apply, and what it shows comes from the configuration, the index and the answer of the daemon to `status`. Commands refused while the disks are mounted are surrounded by `unmount` and `mount`, even if they fail. The login stays in a console, the only place where the codes and passwords of Telegram are typed. The passphrase of a disk is typed in the window, and goes to `tgdisk.exe` through its input, never on its command line. The recovery code comes back in its output: the window takes it out before showing any message, and waits until the user has written it down.
 
 ## Commands
 
@@ -272,6 +272,7 @@ The installer offers to start tgdisk when the user signs in, with a shortcut in 
 | `tgdisk setup` | Guided login, creation of a disk and mounting | |
 | `tgdisk login` | Logs the dedicated account in, and adds the disks it already has | 1 |
 | `tgdisk create`, `set`, `disks`, `delete` | Creates, changes, lists and deletes the disks | |
+| `tgdisk unlock` | Asks again for the passphrase of an encrypted disk whose key is no longer on this computer | |
 | `tgdisk put`, `get`, `ls` | Uploads, downloads and lists, without mounting | 1 |
 | `tgdisk rebuild` | Rebuilds the index from META | 1 |
 | `tgdisk bench` | Measures throughput and seek latency | 2 |

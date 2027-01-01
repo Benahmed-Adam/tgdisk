@@ -149,7 +149,7 @@ TEST_CASE("the key kept by Windows") {
     CHECK_FALSE(saved_key(folder.path));
     std::unique_ptr<BlockStore> data;
     std::unique_ptr<MetaLog> meta;
-    CHECK_THROWS_WITH(encrypt(data, meta, folder.path), ContainsSubstring("tgdisk login"));
+    CHECK_THROWS_WITH(encrypt(data, meta, folder.path), ContainsSubstring("tgdisk unlock"));
 }
 
 TEST_CASE("an encrypted disk gives back its files, and shows nothing of them") {

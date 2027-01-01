@@ -7,6 +7,7 @@
 #include <format>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 
 #include <windows.h>
@@ -14,12 +15,14 @@
 #include <commctrl.h>
 #include <shellapi.h>
 
+#include "codec/cipher.hpp"
 #include "core/config.hpp"
 #include "index/index.hpp"
 #include "panel.hpp"
 #include "platform/local_socket.hpp"
 #include "platform/platform.hpp"
 #include "resource.h"
+#include "transport/encrypted_store.hpp"
 
 namespace fs = std::filesystem;
 using namespace tgdisk;
@@ -41,7 +44,12 @@ struct Snapshot {
     Config config;
     std::optional<Status> status;  // empty: nothing is mounted
     std::map<std::string, Usage> usage;  // by name, while nothing is mounted
+    std::set<std::string> locked;        // names of the encrypted disks whose key is not here
 };
+
+// Drive, name, used, size, encrypted, state.
+constexpr int column_count = 6;
+using Row = std::array<std::wstring, column_count>;
 
 struct Job {
     std::string title;
@@ -59,7 +67,7 @@ std::vector<std::string> options;  // --config and --local-store, given back to 
 
 HWND window;
 Snapshot shown;
-std::vector<std::array<std::wstring, 5>> rows;
+std::vector<Row> rows;
 std::map<std::string, std::string> notified;  // last problem shown for each letter
 std::string busy;                             // title of the job in progress
 bool quit_when_done = false;
@@ -71,6 +79,8 @@ std::optional<Job> next_job;
 
 std::wstring wide(const std::string& text) { return fs::path(text).wstring(); }
 HWND control(int id) { return GetDlgItem(window, id); }
+
+fs::path folder_of(const Config& config, const DiskConfig& disk) { return config.data_dir / "disks" / fs::path(disk.name); }
 
 // ---- Commands
 
@@ -130,7 +140,7 @@ Outcome run_command(const std::vector<std::string>& arguments, const std::string
 // ---- Background thread
 
 Usage usage(const Config& config, const DiskConfig& disk) {
-    const auto file = config.data_dir / "disks" / fs::path(disk.name) / "index.db";
+    const auto file = folder_of(config, disk) / "index.db";
     if (!fs::exists(file)) return {"?"};
     Index index(file);
     return {size_text(index.total_size()), index.staged().size()};
@@ -140,6 +150,8 @@ Snapshot take_snapshot(const Snapshot& before) {
     Snapshot snapshot;
     try {
         snapshot.config = load_config(config_file);
+        for (const auto& disk : snapshot.config.disks)
+            if (disk.encrypted && !saved_key(folder_of(snapshot.config, disk))) snapshot.locked.insert(disk.name);
         if (const auto answer = ask_server(snapshot.config.data_dir / "run" / "tgdiskd.sock", "status")) {
             snapshot.status = parse_status(*answer);
             return snapshot;
@@ -205,7 +217,7 @@ const DiskStatus* status_of(const DiskConfig& disk) {
     return found == shown.status->disks.end() ? nullptr : &found->second;
 }
 
-std::array<std::wstring, 5> row_of(const DiskConfig& disk) {
+Row row_of(const DiskConfig& disk) {
     std::string used = "?", state = "Not mounted";
     if (const auto* status = status_of(disk)) {
         if (status->mounted) {
@@ -219,13 +231,14 @@ std::array<std::wstring, 5> row_of(const DiskConfig& disk) {
         used = found->second.used;
         if (found->second.unsent > 0) state = "Files to send";
     }
-    return {wide(disk.letter), wide(disk.name), wide(used), wide(size_text(disk.size)), wide(state)};
+    if (shown.locked.contains(disk.name)) state = "Locked";
+    return {wide(disk.letter), wide(disk.name), wide(used), wide(size_text(disk.size)), disk.encrypted ? L"Yes" : L"No", wide(state)};
 }
 
 void update_list() {
     const auto list = control(ID_LIST);
     const auto& disks = shown.config.disks;
-    std::vector<std::array<std::wstring, 5>> fresh;
+    std::vector<Row> fresh;
     for (const auto& disk : disks) fresh.push_back(row_of(disk));
     if (fresh == rows) return;
     // The selection follows the disk, not its position.
@@ -241,7 +254,7 @@ void update_list() {
         item.iItem = i;
         item.pszText = rows[i][0].data();
         ListView_InsertItem(list, &item);
-        for (int column = 1; column < 5; ++column) ListView_SetItemText(list, i, column, rows[i][column].data());
+        for (int column = 1; column < column_count; ++column) ListView_SetItemText(list, i, column, rows[i][column].data());
         if (rows[i][1] == name || (name.empty() && i == 0))
             ListView_SetItemState(list, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     }
@@ -260,7 +273,9 @@ void update_details() {
     } else {
         text = shown.status ? "Telegram: " + shown.status->connection : "The disks are not mounted.";
         for (const auto& disk : shown.config.disks) {
-            if (const auto* status = status_of(disk)) {
+            if (shown.locked.contains(disk.name)) {
+                text += std::format("\n{}: its key is not on this computer. Choose \"Unlock\" and type its passphrase", disk.name);
+            } else if (const auto* status = status_of(disk)) {
                 if (!status->waiting.empty()) text += std::format("\n{}: {} not on Telegram yet", disk.name, status->waiting);
                 if (!status->problem.empty()) text += std::format("\n{}: {}", disk.name, status->problem);
             } else if (const auto found = shown.usage.find(disk.name); found != shown.usage.end() && found->second.unsent > 0) {
@@ -279,18 +294,20 @@ void update_buttons() {
     const bool idle = busy.empty();
     const auto* disk = selected();
     const auto* status = disk ? status_of(*disk) : nullptr;
+    const bool locked = disk && shown.locked.contains(disk->name);
     const std::pair<int, bool> states[] = {{ID_CREATE, idle && shown.error.empty()},
                                            {ID_CHANGE, idle && disk},
                                            {ID_DELETE, idle && disk},
                                            {ID_CLEAN, idle && disk},
                                            {ID_RESTORE, idle && disk},
                                            {ID_LOGIN, idle},
-                                           {ID_OPEN, idle && status && status->mounted},
+                                           {ID_OPEN, idle && (locked || (status && status->mounted))},
                                            {ID_MOUNT, idle && !shown.config.disks.empty()}};
     const auto focus = GetFocus();
     for (const auto& [id, enabled] : states) EnableWindow(control(id), enabled);
     // A disabled button that keeps the focus would leave the keyboard without effect.
     if (focus && !IsWindowEnabled(focus) && IsChild(window, focus)) SetFocus(control(ID_LIST));
+    SetDlgItemTextW(window, ID_OPEN, locked ? L"&Unlock..." : L"&Open in Explorer");
     SetDlgItemTextW(window, ID_MOUNT, shown.status ? L"Un&mount" : L"&Mount");
     const auto progress = control(ID_PROGRESS);
     SendMessageW(progress, PBM_SETMARQUEE, !idle, 0);
@@ -301,8 +318,8 @@ void set_columns() {
     const auto list = control(ID_LIST);
     RECT area;
     GetClientRect(list, &area);
-    constexpr int percent[] = {10, 32, 18, 18, 22};
-    for (int i = 0; i < 5; ++i) ListView_SetColumnWidth(list, i, area.right * percent[i] / 100);
+    constexpr int percent[column_count] = {9, 29, 14, 14, 14, 20};
+    for (int i = 0; i < column_count; ++i) ListView_SetColumnWidth(list, i, area.right * percent[i] / 100);
 }
 
 void show_window() {
@@ -430,6 +447,12 @@ void show_menu(int x, int y) {
 
 // ---- Actions
 
+std::string text_of(HWND box, int id) {
+    wchar_t buffer[256];
+    GetDlgItemTextW(box, id, buffer, static_cast<int>(std::size(buffer)));
+    return utf8(fs::path(buffer));
+}
+
 struct Form {
     DiskConfig disk;
     bool create;
@@ -446,6 +469,8 @@ INT_PTR CALLBACK form_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lp
         SetDlgItemTextW(box, ID_NAME, wide(form->disk.name).c_str());
         SendDlgItemMessageW(box, ID_NAME, EM_LIMITTEXT, 32, 0);
         EnableWindow(GetDlgItem(box, ID_NAME), form->create);
+        CheckDlgButton(box, ID_ENCRYPT, form->disk.encrypted ? BST_CHECKED : BST_UNCHECKED);
+        ShowWindow(GetDlgItem(box, ID_ENCRYPT), form->create ? SW_SHOW : SW_HIDE);  // never changes afterwards
         for (const auto* unit : units) SendDlgItemMessageW(box, ID_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(unit));
         const auto size = exact_size(form->disk.size);
         const auto digits = size.find_first_not_of("0123456789");
@@ -473,16 +498,12 @@ INT_PTR CALLBACK form_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lp
     if (message != WM_COMMAND) return FALSE;
     if (LOWORD(wparam) == IDCANCEL) EndDialog(box, IDCANCEL);
     if (LOWORD(wparam) != IDOK) return LOWORD(wparam) == IDCANCEL;
-    const auto text = [&](int id) {
-        wchar_t buffer[64];
-        GetDlgItemTextW(box, id, buffer, static_cast<int>(std::size(buffer)));
-        return utf8(fs::path(buffer));
-    };
     try {
         auto disk = form->disk;
-        disk.name = text(ID_NAME);
-        disk.letter = text(ID_LETTER);
-        disk.size = parse_size(text(ID_SIZE) + text(ID_UNIT));
+        disk.name = text_of(box, ID_NAME);
+        disk.letter = text_of(box, ID_LETTER);
+        disk.size = parse_size(text_of(box, ID_SIZE) + text_of(box, ID_UNIT));
+        disk.encrypted = IsDlgButtonChecked(box, ID_ENCRYPT) == BST_CHECKED;
         // Refused here rather than once the disks are unmounted.
         if (form->create) add_disk(config_file, disk);
         else change_disk(config_file, disk.name, disk.size, disk.letter);
@@ -499,18 +520,98 @@ bool fill(Form& form) {
                            reinterpret_cast<LPARAM>(&form)) == IDOK;
 }
 
+struct Secret {
+    std::string title;
+    std::string text;
+    std::string typed;
+};
+
+// To choose a passphrase, typed twice, or to give the one of a disk.
+INT_PTR CALLBACK secret_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_INITDIALOG) {
+        SetWindowLongPtrW(box, DWLP_USER, lparam);
+        const auto& secret = *reinterpret_cast<const Secret*>(lparam);
+        SetWindowTextW(box, wide(secret.title).c_str());
+        SetDlgItemTextW(box, ID_DETAILS, wide(secret.text).c_str());
+        for (const int id : {ID_PASSPHRASE, ID_AGAIN}) SendDlgItemMessageW(box, id, EM_LIMITTEXT, 200, 0);
+        return TRUE;
+    }
+    if (message != WM_COMMAND) return FALSE;
+    if (LOWORD(wparam) == ID_REVEAL) {
+        const bool reveal = IsDlgButtonChecked(box, ID_REVEAL) == BST_CHECKED;
+        for (const int id : {ID_PASSPHRASE, ID_AGAIN}) {
+            SendDlgItemMessageW(box, id, EM_SETPASSWORDCHAR, reveal ? 0 : L'\u25CF', 0);
+            InvalidateRect(GetDlgItem(box, id), nullptr, TRUE);
+        }
+    }
+    if (LOWORD(wparam) == IDCANCEL) EndDialog(box, IDCANCEL);
+    if (LOWORD(wparam) != IDOK) return TRUE;
+    try {
+        const bool choose = GetDlgItem(box, ID_AGAIN) != nullptr;
+        const auto typed = text_of(box, ID_PASSPHRASE);
+        if (choose && !long_enough(typed)) throw Error(std::format("Type at least {} characters.", shortest_passphrase));
+        if (choose && text_of(box, ID_AGAIN) != typed) throw Error("The two passphrases are different.");
+        if (typed.empty()) throw Error("Type the passphrase.");
+        reinterpret_cast<Secret*>(GetWindowLongPtrW(box, DWLP_USER))->typed = typed;
+        EndDialog(box, IDOK);
+    } catch (const std::exception& error) {
+        MessageBoxW(box, wide(error.what()).c_str(), L"tgdisk", MB_ICONWARNING);
+    }
+    return TRUE;
+}
+
+bool ask_secret(int dialog_id, Secret& secret) {
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(dialog_id), window, secret_procedure,
+                           reinterpret_cast<LPARAM>(&secret)) == IDOK;
+}
+
+// Shown once: it only closes once the user says that the code is written down.
+INT_PTR CALLBACK recovery_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_INITDIALOG) {
+        const auto& [recovery, created] = *reinterpret_cast<const std::pair<Recovery, bool>*>(lparam);
+        SetWindowTextW(box, wide(recovery.title).c_str());
+        std::string text = "Write this code down, away from this computer: it is shown only once. It opens the disk if you forget the "
+                           "passphrase. If you lose both, the files are lost, and nobody can bring them back.";
+        if (!created) text += "\n\nThe disk is not ready. If another code is shown when you create it again, only that one counts.";
+        SetDlgItemTextW(box, ID_DETAILS, wide(text).c_str());
+        SetDlgItemTextW(box, ID_CODE, wide(recovery.code).c_str());
+        return TRUE;
+    }
+    if (message != WM_COMMAND) return FALSE;
+    const bool ticked = IsDlgButtonChecked(box, ID_UNDERSTOOD) == BST_CHECKED;
+    if (LOWORD(wparam) == ID_UNDERSTOOD) EnableWindow(GetDlgItem(box, IDOK), ticked);
+    if (LOWORD(wparam) == IDOK && ticked) EndDialog(box, IDOK);
+    return TRUE;
+}
+
 // A disk changes, which needs them all unmounted.
 Job change_job(std::string title, std::vector<std::string> arguments, std::string input, Remount remount, bool show_output = false) {
     return {std::move(title), [=] { return run_unmounted(run_command, arguments, input, remount); }, show_output};
 }
 
 void create_disk() {
-    Form form{{.size = 100ull << 30}, true};
+    Form form{{.size = 100ull << 30, .encrypted = true}, true};
     if (!fill(form)) return;
     const auto& disk = form.disk;
+    std::vector<std::string> arguments{"create", disk.name, "--size", exact_size(disk.size), "--letter", disk.letter};
+    Secret secret{std::format("Passphrase of \"{}\"", disk.name),
+                  "Each computer asks for it once. Choose several words that nobody would guess: whoever has the Telegram account can "
+                  "try as many as they like.\n\nThe passphrase cannot be changed. If you lose it, and the recovery code shown next, the "
+                  "files are lost.\n\nIf the disk already exists on the account, type its passphrase to bring it back.", {}};
+    if (disk.encrypted) {
+        if (!ask_secret(DIALOG_PASSPHRASE, secret)) return;
+        arguments.push_back("--encrypt");
+    }
     if (shown.status && !dialog(std::format("Create \"{}\"?", disk.name), unmount_notice().substr(2), L"Create", nullptr)) return;
     start(change_job(std::format("Creating \"{}\"", disk.name),
-                     {"create", disk.name, "--size", exact_size(disk.size), "--letter", disk.letter}, "", Remount::always));
+                     arguments, disk.encrypted ? secret.typed + '\n' + secret.typed + '\n' : "\n", Remount::always));
+}
+
+void unlock(const DiskConfig& disk) {
+    Secret secret{std::format("Unlock \"{}\"", disk.name),
+                  "Type the passphrase of this disk, or its recovery code. Windows then keeps the key for you." + unmount_notice(), {}};
+    if (!ask_secret(DIALOG_UNLOCK, secret)) return;
+    start(change_job(std::format("Unlocking \"{}\"", disk.name), {"unlock", disk.name}, secret.typed + '\n', Remount::always));
 }
 
 void change(const DiskConfig& before) {
@@ -630,7 +731,7 @@ INT_PTR CALLBACK restore_procedure(HWND box, UINT message, WPARAM wparam, LPARAM
 void restore_files(const DiskConfig& disk) {
     Choice choice{disk.name, {}, {}};
     try {
-        const auto file = shown.config.data_dir / "disks" / fs::path(disk.name) / "index.db";
+        const auto file = folder_of(shown.config, disk) / "index.db";
         if (fs::exists(file)) choice.files = Index(file).deleted();
     } catch (const std::exception& error) {
         dialog("The deleted files cannot be read", error.what(), nullptr, TD_ERROR_ICON);
@@ -676,14 +777,27 @@ void log_in() {
 }
 
 void finished(const Done& done) {
+    auto output = done.outcome.output;
+    // While `busy` is set, nothing closes the window before the code is written down.
+    if (const auto recovery = take_recovery(output)) {
+        show_window();
+        const std::pair shown_once(*recovery, done.outcome.done);
+        DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(DIALOG_RECOVERY), window, recovery_procedure,
+                        reinterpret_cast<LPARAM>(&shown_once));
+    }
     busy.clear();
     if (quit_when_done) leave();
     update_buttons();
     update_details();
     update_icon();
-    auto text = done.outcome.output.substr(done.outcome.output.size() - std::min<std::size_t>(done.outcome.output.size(), 1500));
+    auto text = output.substr(output.size() - std::min<std::size_t>(output.size(), 1500));
     text.erase(text.find_last_not_of('\n') + 1);
     if (text.find("no Telegram session") != std::string::npos) text = "You are not logged in to Telegram yet: choose \"Log in\" first.";
+    if (text.find("It does not open this disk") != std::string::npos) 
+        text = done.job.title.starts_with("Creating") ? "A disk with this name already exists, and this passphrase does not open it."
+                                                      : "This passphrase does not open the disk.";
+    if (text.find("it needs its passphrase") != std::string::npos) 
+        text = "A disk with this name already exists, and it is encrypted: tick \"Encrypt its files\" and type its passphrase.";
     if (!done.outcome.done) {
         const auto title = done.job.title + " failed";
         if (IsWindowVisible(window)) dialog(title, text, nullptr, TD_ERROR_ICON);
@@ -709,7 +823,7 @@ void command(int id) {
     }
     if (!disk) return;
     switch (id) {
-        case ID_OPEN: return open_disk(*disk);
+        case ID_OPEN: return shown.locked.contains(disk->name) ? unlock(*disk) : open_disk(*disk);
         case ID_CHANGE: return change(*disk);
         case ID_DELETE: return delete_disk(*disk);
         case ID_CLEAN: return clean(*disk);
@@ -725,8 +839,8 @@ INT_PTR CALLBACK procedure(HWND handle, UINT message, WPARAM wparam, LPARAM lpar
             window = handle;
             const auto list = control(ID_LIST);
             ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-            const wchar_t* titles[] = {L"Drive", L"Name", L"Used", L"Size", L"State"};
-            for (int i = 0; i < 5; ++i) {
+            const wchar_t* titles[column_count] = {L"Drive", L"Name", L"Used", L"Size", L"Encrypted", L"State"};
+            for (int i = 0; i < column_count; ++i) {
                 LVCOLUMNW column{};
                 column.mask = LVCF_TEXT;
                 column.pszText = const_cast<wchar_t*>(titles[i]);

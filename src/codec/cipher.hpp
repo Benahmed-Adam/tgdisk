@@ -37,6 +37,9 @@ private:
 
 Key random_key();
 
+constexpr std::size_t shortest_passphrase = 12;  // characters, not bytes
+bool long_enough(std::string_view passphrase);
+
 // The key as a text to write down, with a checksum. Reading it accepts lower case, other groups, and O or I for 0 or 1.
 std::string recovery_code(const Key& key);
 std::optional<Key> parse_recovery_code(std::string_view text);
