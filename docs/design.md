@@ -181,6 +181,7 @@ Requests are served in this order: read requested by an application, META journa
 | `FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X` | Wait X seconds, without another attempt in between |
 | Expired file reference | Reload the message, then retry the read |
 | Network loss | Retry with an increasing delay and a random share |
+| No answer for 10 s, and no progress of the download | Reopen the connections. TDLib alone only notices a connection that died in silence after about 60 s, more than the 30 s a read may take |
 | Wrong frame hash | Discard the frame, download it once more, then report a read error |
 | Revoked session or closed account | Stop uploads, keep the staging, mount read-only |
 

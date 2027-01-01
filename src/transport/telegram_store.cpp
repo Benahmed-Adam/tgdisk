@@ -122,6 +122,11 @@ struct TelegramClient::Session {
                 changed.notify_all();
                 break;
             }
+            case td_api::updateFile::ID: {
+                const auto transfer = transfers.find(static_cast<td_api::updateFile&>(*update).file_->id_);
+                if (transfer != transfers.end()) transfer->second.progress = Clock::now();
+                break;
+            }
             case td_api::updateConnectionState::ID:
                 online = static_cast<td_api::updateConnectionState&>(*update).state_->get_id() ==
                          td_api::connectionStateReady::ID;
@@ -148,8 +153,24 @@ struct TelegramClient::Session {
         return last_request;
     }
 
-    td_api::object_ptr<td_api::Object> answer(Lock& lock, std::uint64_t request) {
+    // A connection can die in silence. TDLib only finds out at its next ping, more than 60 s later, whereas Windows gives up
+    // on a read after 30 s: a request that stops advancing reopens the connections. TDLib then sends again what had no answer.
+    // `file`: the one being downloaded, whose progress counts.
+    td_api::object_ptr<td_api::Object> answer(Lock& lock, std::uint64_t request, std::int32_t file = 0) {
+        constexpr std::chrono::seconds patience(10);
         auto& slot = answers.at(request);
+        const auto answered = [&] { return closed || slot != nullptr; };
+        for (const auto asked = Clock::now(); !answered();) {
+            const auto progress = file == 0 ? asked : std::max(asked, transfers.at(file).progress);
+            const auto limit = std::max(progress, reopened_at + patience) + patience;
+            if (Clock::now() < limit) {
+                changed.wait_until(lock, limit, answered);
+                continue;
+            }
+            spdlog::warn("no answer from Telegram for {} s: reopening the connections", patience.count());
+            reopened_at = Clock::now();
+            manager.send(client, ++last_request, td_api::make_object<td_api::setNetworkType>(nullptr));
+        }
         wait(lock, [&] { return slot != nullptr; });
         return std::move(answers.extract(request).mapped());
     }
@@ -224,6 +245,7 @@ struct TelegramClient::Session {
         bool busy = false;
         std::multiset<std::int32_t> waiting;  // priorities of the reads waiting for their turn
         bool deleting = false;
+        Clock::time_point progress{};  // last time TDLib said it received some of it
     };
 
     // The last reader of a file deletes the copy TDLib keeps of everything it downloads.
@@ -270,7 +292,7 @@ struct TelegramClient::Session {
             transfer.waiting.erase(place);
             const auto request = post(lock, td_api::make_object<td_api::downloadFile>(file, rank, offset, size, true));
             transfer.busy = true;
-            const auto result = answer(lock, request);
+            const auto result = answer(lock, request, file);
             transfer.busy = false;
             changed.notify_all();
             done = result->get_id() != td_api::error::ID;
@@ -418,6 +440,7 @@ struct TelegramClient::Session {
     std::string failure;  // why it failed
     bool online = false;
     Clock::time_point resume_at{};
+    Clock::time_point reopened_at{};
     std::map<std::uint64_t, td_api::object_ptr<td_api::Object>> answers;  // nullptr until the answer is there
     std::map<std::int64_t, td_api::object_ptr<td_api::Object>> sent;  // upload results, by temporary identifier
     std::map<std::int32_t, Transfer> transfers;

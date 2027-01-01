@@ -42,7 +42,11 @@ Task<MessageId> LocalStore::put(BlockUid uid, const fs::path& block) {
         hook("put");
         const auto existing = scan();
         const StoredBlock stored{uid, existing.empty() ? 1 : existing.back().id + 1};
-        fs::copy_file(block, file(stored));
+        // As on Telegram, a block that was cut off while being sent does not exist.
+        auto part = file(stored);
+        part += ".part";
+        fs::copy_file(block, part, fs::copy_options::overwrite_existing);
+        fs::rename(part, file(stored));
         hook("put:sent");
         return stored.id;
     });

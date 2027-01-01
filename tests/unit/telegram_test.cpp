@@ -83,6 +83,7 @@ struct Telegram {
     std::map<std::int32_t, Download> downloading;              // one range at a time per file
     bool interrupted = false;  // a read replaced another one: the real TDLib ends up dropping its connection
     std::vector<std::int32_t> priorities;                      // of the requested reads, in order
+    std::atomic<int> reopened = 0;                             // times the connections were reopened
 
     void send(std::uint64_t request, td_api::Function& function) {
         const std::lock_guard lock(mutex);
@@ -106,17 +107,32 @@ struct Telegram {
         REQUIRE(changed.wait_for(lock, std::chrono::seconds(10), [&] { return priorities.size() >= count; }));
     }
 
+    // Tells the client that a little more of each file has arrived.
+    void advance_downloads() {
+        const std::lock_guard lock(mutex);
+        for (const auto& [id, download] : downloading) {
+            auto file = make_object<td_api::file>();
+            file->id_ = id;
+            responses.push_back({1, 0, make_object<td_api::updateFile>(std::move(file))});
+        }
+        changed.notify_all();
+    }
+
     void finish_downloads() {
         const std::lock_guard lock(mutex);
+        complete_downloads();
+        changed.notify_all();
+    }
+
+private:
+    void complete_downloads() {
         for (const auto& [file, download] : downloading) {
             downloaded[file].push_back(download);
             respond(download.request, make_object<td_api::file>());
         }
         downloading.clear();
-        changed.notify_all();
     }
 
-private:
     void respond(std::uint64_t request, Answer answer) { responses.push_back({1, request, std::move(answer)}); }
 
     Answer handle(std::uint64_t request_id, td_api::Function& function) {
@@ -259,6 +275,10 @@ private:
                 if (downloading.contains(static_cast<td_api::deleteFile&>(function).file_id_))
                     return error("file deleted during a read");
                 downloaded.erase(static_cast<td_api::deleteFile&>(function).file_id_);
+                return check(true);
+            case td_api::setNetworkType::ID:
+                ++reopened;
+                complete_downloads();
                 return check(true);
             case td_api::close::ID:
                 for (const auto& [file, download] : downloading)
@@ -511,6 +531,28 @@ TEST_CASE("Telegram: closing the session frees an unanswered read") {
     data.close();
     CHECK_THROWS_AS(blocked.get(), Error);
     CHECK_THROWS_AS(data.read(server_id, 0, 10, Priority::interactive).get(), Error);
+}
+
+TEST_CASE("Telegram: a read that stops advancing reopens the connections", "[stall]") {
+    const Folder folder;
+    Telegram server;
+    server.channels = {{-1, {"tgdisk DATA", false, true, {{server_id, "tgfs1 x", "content"}}}}};
+    const auto client = connect(folder);
+    TelegramStore data(client, -1);
+    server.slow = true;
+    std::string received;
+    std::jthread reader([&] {
+        const auto bytes = data.read(server_id, 0, 7, Priority::interactive).get();
+        received.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    });
+    server.wait_downloads(1);
+    std::this_thread::sleep_for(std::chrono::seconds(6));
+    server.advance_downloads();
+    std::this_thread::sleep_for(std::chrono::seconds(6));
+    CHECK(server.reopened == 0);  // slow, but still advancing
+    reader.join();
+    CHECK(server.reopened == 1);
+    CHECK(received == "content");
 }
 
 TEST_CASE("Telegram: a read requested before the connection waits for it, or reports its failure") {
