@@ -1,0 +1,46 @@
+name: Bug
+description: Something does not work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Never post your phone number, your `api_hash` or anything from the session folder, and remove the file names you want to keep private.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: And what you expected instead. Say so if a file was lost or damaged.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. Copy a 300 MB file to the disk
+        2. Rename it before it is sent
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of tgdisk
+      description: The one in the Windows settings, under Apps. For your own build, the commit.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version of Windows
+      description: Given by the `winver` command.
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Output of "tgdisk status" and end of the log
+      description: "The log is `%LOCALAPPDATA%\\tgdisk\\data\\tgdiskd.log`. It contains file names."
+      render: text

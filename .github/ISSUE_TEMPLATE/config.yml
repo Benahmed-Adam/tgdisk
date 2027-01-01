@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question
+    url: https://github.com/Benahmed-Adam/tgdisk/discussions
+    about: Installation, settings, or anything that is not a bug.
+  - name: Security problem
+    url: https://github.com/Benahmed-Adam/tgdisk/security/advisories/new
+    about: Private report, seen only by the maintainer.

@@ -1,18 +1,14 @@
 # tgdisk
 
+[![CI](https://github.com/Benahmed-Adam/tgdisk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Benahmed-Adam/tgdisk/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Benahmed-Adam/tgdisk)](https://github.com/Benahmed-Adam/tgdisk/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Benahmed-Adam/tgdisk)](LICENSE)
+
 Use private Telegram channels as disks in Windows Explorer. Create as many as you want, and choose the size of each one.
 
+tgdisk is an unofficial project, not affiliated with Telegram.
+
 tgdisk is not a backup: Telegram can close an account or change its limits. Use a dedicated Telegram account and keep another copy of your files. Files are **not encrypted**: Telegram, and anyone with access to the account, can read them.
-
-## Status
-
-| Milestone | Contents | State |
-|---|---|---|
-| 1 | `login`, `create`, `put`, `get`, `ls`, `rebuild` | Done. On the real service, a 2.3 GB file uploaded and then downloaded after a `rebuild` has an identical hash |
-| 2 | `bench` | Done, target met in every measurement, over Wi-Fi with a 2.3 GB file. The last three: 67 to 69 Mbit/s sequential, 95% of seeks under 0.52 to 0.82 s, and under 0.96 to 1.76 s during a sequential read (2.2 s at most) |
-| 3 | `tgdiskd` daemon, read-only disks | Done. The disk shows up in Explorer, refuses every write, reads at 52 Mbit/s; text files and videos open with a double-click. A 5-minute video resumes 0.7 to 1.9 s after a seek. One sequential read stalled for 15 s, once; the cause is unknown and it was not reproduced |
-| 4 | Copying, replacing, renaming and deleting in Explorer, `verify`, `gc`, `takeover` | Done. On the real service, a 300 MB file left in 55 s and read back identical in 46 s; files renamed, moved, replaced, changed and deleted, and uploads interrupted by `unmount` that resumed at the next mount. Killing the process at each step of a write is tested with a local folder in place of Telegram |
-| 5 | Changing part of a large file without downloading all of it | To do |
 
 ## Installing
 
@@ -87,6 +83,16 @@ tgdisk unmount    # unmounts the disks and stops the daemon
 
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos: <https://github.com/winfsp/winfsp>
 
+## Status
+
+| Milestone | Contents | State |
+|---|---|---|
+| 1 | `login`, `create`, `put`, `get`, `ls`, `rebuild` | Done. On the real service, a 2.3 GB file uploaded and then downloaded after a `rebuild` has an identical hash |
+| 2 | `bench` | Done, target met in every measurement, over Wi-Fi with a 2.3 GB file. The last three: 67 to 69 Mbit/s sequential, 95% of seeks under 0.52 to 0.82 s, and under 0.96 to 1.76 s during a sequential read (2.2 s at most) |
+| 3 | `tgdiskd` daemon, read-only disks | Done. The disk shows up in Explorer, refuses every write, reads at 52 Mbit/s; text files and videos open with a double-click. A 5-minute video resumes 0.7 to 1.9 s after a seek. One sequential read stalled for 15 s, once; the cause is unknown and it was not reproduced |
+| 4 | Copying, replacing, renaming and deleting in Explorer, `verify`, `gc`, `takeover` | Done. On the real service, a 300 MB file left in 55 s and read back identical in 46 s; files renamed, moved, replaced, changed and deleted, and uploads interrupted by `unmount` that resumed at the next mount. Killing the process at each step of a write is tested with a local folder in place of Telegram |
+| 5 | Changing part of a large file without downloading all of it | To do |
+
 ## Building
 
 You need CMake 3.25, the Visual Studio Build Tools, which include vcpkg, and [WinFsp](https://github.com/winfsp/winfsp/releases/latest) installed with "Core" and "Developer". The first configuration also compiles the dependencies, TDLib among them: allow half an hour. Set `VCPKG_MAX_CONCURRENCY=4` if memory runs short.
@@ -107,6 +113,10 @@ ctest --preset windows
 The design is described in [docs/design.md](docs/design.md).
 
 The session folder gives access to the Telegram account. It stays in the user's data folder, outside the repository.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) explains how to start, and how to try a change without a Telegram account. For a security problem, follow [SECURITY.md](SECURITY.md).
 
 ## License
 

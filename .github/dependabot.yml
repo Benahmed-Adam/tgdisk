@@ -1,0 +1,10 @@
+# The libraries are updated by hand: each new version of TDLib must be tried on the real service.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
