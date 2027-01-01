@@ -114,11 +114,11 @@ void create(const Context& context, DiskConfig disk, std::shared_ptr<TelegramCli
 void delete_disk(const Context& context, const DiskConfig& disk) {
     const auto text = remove_disk(context.config_file, disk.name);  // fails before anything is deleted
     const auto client = context.local_store.empty() ? connect(context.config) : nullptr;
-    std::cout << std::format("Disk \"{}\", {}", disk.name, disk.letter);
+    std::cout << std::format("Disk \"{}\" on {}", disk.name, disk.letter);
     if (const auto index_file = context.folder(disk) / "index.db"; fs::exists(index_file)) {
         try {
             Index index(index_file);
-            std::cout << std::format(": {} used", size_text(index.total_size()));
+            std::cout << std::format(", {} used", size_text(index.total_size()));
             if (const auto unsent = index.staged().size(); unsent > 0)
                 std::cout << std::format(", {} file{} never sent", unsent, unsent == 1 ? "" : "s");
         } catch (const std::exception& error) {

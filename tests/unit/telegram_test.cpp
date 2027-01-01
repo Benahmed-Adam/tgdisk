@@ -71,6 +71,7 @@ struct Telegram {
     static inline void (*log)(int, const char*) = nullptr;  // where TDLib writes its log
     std::map<std::int64_t, Channel> channels;
     std::int64_t undeletable = 0;  // channel whose deletion is refused
+    std::set<std::int64_t> detailed;  // TDLib refuses to delete a channel before its full information was requested
     std::deque<Failure> failures;  // to be produced, in order
     std::string step = "ready";    // login step
     struct Download {
@@ -182,7 +183,9 @@ private:
             }
             case td_api::getSupergroupFullInfo::ID: {
                 auto info = make_object<td_api::supergroupFullInfo>();
-                info->description_ = channels.at(static_cast<td_api::getSupergroupFullInfo&>(function).supergroup_id_).description;
+                const auto id = static_cast<td_api::getSupergroupFullInfo&>(function).supergroup_id_;
+                info->description_ = channels.at(id).description;
+                detailed.insert(id);
                 return info;
             }
             case td_api::setChatTitle::ID: {
@@ -197,7 +200,7 @@ private:
             }
             case td_api::deleteChat::ID: {
                 const auto id = static_cast<td_api::deleteChat&>(function).chat_id_;
-                if (id == undeletable) return error("Have no rights");
+                if (id == undeletable || !detailed.contains(id)) return error("The chat can't be deleted");
                 channels.erase(id);
                 return check(true);
             }
