@@ -16,7 +16,7 @@ tgdisk is not a backup: Telegram can close an account or change its limits. Use 
 
 ## Installing
 
-There is no public release yet. Until then, every successful [CI run](https://github.com/Benahmed-Adam/tgdisk/actions) keeps the installer of its version, or you can [build it](#building).
+Download `tgdisk-<version>-setup.exe` from the [latest release](https://github.com/Benahmed-Adam/tgdisk/releases/latest), or [build it](#building).
 
 The installer works for the current user, on 64-bit Windows 10 (version 1903) or later. It adds the programs, the WinFsp driver if it is missing, and, if you want, mounting at sign-in and the `tgdisk` command in the PATH. Its last page opens the guided setup, also found in the Start menu. Only WinFsp asks for administrator rights.
 
