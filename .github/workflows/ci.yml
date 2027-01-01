@@ -1,0 +1,37 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+    steps:
+      - uses: actions/checkout@v7
+      - id: vcpkg
+        shell: bash
+        run: echo "baseline=$(grep -oE '[0-9a-f]{40}' vcpkg.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ steps.vcpkg.outputs.baseline }}
+          path: vcpkg
+      - run: ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
+      - run: choco install winfsp -y --no-progress
+
+      # TDLib est long à compiler : les dépendances sont gardées d'une exécution à l'autre, même si la suite échoue.
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-windows-${{ github.run_id }}
+          restore-keys: vcpkg-windows-
+      - run: cmake --preset windows
+      - uses: actions/cache/save@v6
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-windows-${{ github.run_id }}
+
+      - run: cmake --build --preset windows
+      - run: ctest --preset windows
