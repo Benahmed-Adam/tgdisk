@@ -51,6 +51,7 @@ public:
     std::size_t read(std::uint64_t offset, std::span<std::byte> out) const;
     void write(std::uint64_t offset, View bytes);
     void resize(std::uint64_t size);
+    void make_sparse();  // parts never written then take no room, if the drive allows it
     void flush();  // the contents then survive a power cut
     std::uint64_t size() const;
 

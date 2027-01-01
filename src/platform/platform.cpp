@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include <aclapi.h>
+#include <winioctl.h>
 
 namespace fs = std::filesystem;
 
@@ -108,6 +109,11 @@ void LocalFile::resize(std::uint64_t size) {
     FILE_END_OF_FILE_INFO end{};
     end.EndOfFile.QuadPart = static_cast<LONGLONG>(size);
     if (!SetFileInformationByHandle(native(handle_), FileEndOfFileInfo, &end, sizeof(end))) fail("resizing the staging file");
+}
+
+void LocalFile::make_sparse() {
+    DWORD ignored = 0;
+    DeviceIoControl(native(handle_), FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &ignored, nullptr);
 }
 
 void LocalFile::flush() {

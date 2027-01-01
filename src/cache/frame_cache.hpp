@@ -50,6 +50,8 @@ public:
     void prefetch(const std::vector<std::pair<Block, std::uint32_t>>& frames, std::uint64_t reader);
     // Forgets the frames prefetched for `reader` that are not on their way yet.
     void cancel(std::uint64_t reader);
+    // Keeps a frame that did not come from a download.
+    void add(const Block& block, std::uint32_t index, Bytes bytes);
     std::uint64_t used();
 
 private:
@@ -101,6 +103,31 @@ private:
     int prefetching_ = 0;
     std::map<Key, std::shared_ptr<Fetch>> fetches_;  // frames awaited or on their way
     std::vector<std::thread> threads_;
+};
+
+// Blocks of a file already sent, seen as one run of bytes.
+class CachedFile {
+public:
+    // Frame holding a given byte. `begin` and `end` are counted from the start of the file.
+    struct Position {
+        const FrameCache::Block* block;
+        std::uint32_t frame;
+        std::uint64_t begin;
+        std::uint64_t end;
+    };
+
+    CachedFile() = default;
+    explicit CachedFile(File file);
+
+    std::uint64_t size() const { return ends_.empty() ? 0 : ends_.back(); }
+    Position locate(std::uint64_t offset) const;
+    void read(FrameCache& cache, std::uint64_t offset, std::span<std::byte> out) const;
+    // Its identifier and its blocks, without their hash tables: the index knows them.
+    File file() const;
+
+private:
+    std::vector<FrameCache::Block> blocks_;
+    std::vector<std::uint64_t> ends_;  // end of each block within the file
 };
 
 }  // namespace tgdisk

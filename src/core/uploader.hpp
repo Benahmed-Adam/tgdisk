@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 
+#include "cache/frame_cache.hpp"
 #include "index/index.hpp"
 #include "transport/block_store.hpp"
 
@@ -43,8 +44,8 @@ public:
         std::function<void(const std::string&)> refused;  // this computer must stop writing: the thread ends
     };
 
-    // `mutex` guards the index.
-    Uploader(Index& index, std::mutex& mutex, BlockStore& data, MetaLog& meta, WriteOptions options, Events events);
+    // `mutex` guards the index. `cache` gives the parts of a file that were not changed.
+    Uploader(Index& index, std::mutex& mutex, FrameCache& cache, BlockStore& data, MetaLog& meta, WriteOptions options, Events events);
     // Closes `data`, so as not to wait for a missing network.
     ~Uploader();
     Uploader(const Uploader&) = delete;
@@ -66,6 +67,7 @@ private:
 
     Index& index_;
     std::mutex& index_mutex_;
+    FrameCache& cache_;
     BlockStore& data_;
     MetaLog& meta_;
     const WriteOptions options_;

@@ -72,7 +72,9 @@ void Statement::bind(int position, std::string_view value) {
 }
 
 void Statement::bind(int position, View value) {
-    check(sqlite3_bind_blob(statement_.get(), position, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT));
+    // Without an address, SQLite would bind NULL.
+    check(value.empty() ? sqlite3_bind_zeroblob(statement_.get(), position, 0)
+                        : sqlite3_bind_blob(statement_.get(), position, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT));
 }
 
 void Statement::check(int result) {

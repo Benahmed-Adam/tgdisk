@@ -119,7 +119,7 @@ TEST_CASE("write: random changes give the same file as in memory, and only the b
     Disk disk(machine, channels);
     std::string expected;
     auto handle = disk.create("/a.bin");
-    for (int round = 0; round < 60; ++round) {
+    for (int round = 0; round < 120; ++round) {
         INFO("round " << round);
         const auto offset = generator() % (expected.size() + 1000);
         const auto text = random_content(1 + generator() % (round % 7 == 0 ? 3 * frame : 5000));
@@ -138,11 +138,11 @@ TEST_CASE("write: random changes give the same file as in memory, and only the b
                 expected.replace(offset, text.size(), text);
         }
         CHECK(disk.core->stat(Disk::path("/a.bin"))->size == expected.size());
-        if (round % 10 != 9) continue;
+        if (round % 5 != 4) continue;
         REQUIRE((disk.read(handle) == expected));
         disk.core->close(handle);
         // Sometimes opened again while it is being sent, sometimes once it is only on DATA.
-        if (round % 20 == 9) disk.settle();
+        if (round % 10 == 4) disk.settle();
         REQUIRE((disk.read("/a.bin") == expected));
         handle = disk.open("/a.bin");
     }
@@ -162,6 +162,137 @@ TEST_CASE("write: random changes give the same file as in memory, and only the b
     disk.end();
     machine.rebuild();
     CHECK((machine.get("/a.bin") == expected));
+    Index index(machine.index_file);
+    CHECK(verify(index, machine.data, true) == 0);
+}
+
+TEST_CASE("write: a change only downloads, keeps and sends the parts touched") {
+    const Folder channels;
+    Machine machine(channels);
+    auto expected = random_content(5 * block + 10);
+    machine.put(expected, "/a.bin");
+    Disk disk(machine, channels, 1h);
+    std::atomic<int> reads = 0;
+    disk.data.hook = [&](std::string_view operation) { reads += operation == "read"; };
+    const auto change = [&](Handle handle, std::uint64_t offset, std::string_view text) {
+        CHECK(disk.write(handle, offset, text));
+        expected.resize(std::max(expected.size(), offset + text.size()));
+        expected.replace(offset, text.size(), text);
+    };
+
+    auto handle = disk.open("/a.bin");
+    change(handle, expected.size(), "end");  // what follows the version sent needs nothing from it
+    CHECK(reads == 0);
+    change(handle, 2 * block, random_content(frame));  // nor does a whole frame
+    CHECK(reads == 0);
+    change(handle, block + 5, "changed");
+    change(handle, block + 50, "again");
+    CHECK(reads == 1);
+    CHECK(disk.limit->used == 2 * frame + 3);
+    CHECK((disk.read(handle) == expected));
+    disk.core->close(handle);
+    CHECK(disk.limit->used == 2 * frame + 3);
+    // Written to again before it is sent: still without the rest.
+    handle = disk.open("/a.bin");
+    change(handle, block + 500, "later");
+    CHECK(disk.limit->used == 4 * frame + 6);
+    disk.core->close(handle);
+    CHECK(disk.limit->used == 2 * frame + 3);
+    CHECK((disk.read("/a.bin") == expected));
+    disk.end();
+
+    const auto before = machine.sent();
+    fs::remove_all(machine.folder.path / "frames");
+    Disk next(machine, channels);
+    next.settle();
+    CHECK(machine.sent() == before + 3);
+    next.end();
+    machine.rebuild();
+    CHECK((machine.get("/a.bin") == expected));
+    Index index(machine.index_file);
+    CHECK(verify(index, machine.data, true) == 0);
+}
+
+TEST_CASE("write: without a network, a file in the cache can be changed, and the others stay as they were") {
+    const Folder channels;
+    Machine machine(channels);
+    auto expected = random_content(2 * block);
+    machine.put(expected, "/cached.bin");
+    machine.put(random_content(2 * block), "/far.bin");
+    {
+        Disk disk(machine, channels);
+        disk.read("/cached.bin");
+    }
+    {
+        Disk disk(machine, channels, 0ms, 1ull << 30, false);
+        disk.data.hook = [](std::string_view) { throw Error("no network"); };
+        const auto cached = disk.open("/cached.bin");
+        CHECK(disk.write(cached, 7, "offline"));
+        expected.replace(7, 7, "offline");
+        disk.core->close(cached);
+        const auto missing = disk.open("/far.bin");
+        CHECK(disk.core->write(missing, 7, bytes("x")).error() == Errc::io);
+        disk.core->close(missing);
+        CHECK(disk.limit->used == frame);
+    }
+    Disk disk(machine, channels, 0ms, 1ull << 30, false);
+    CHECK((disk.read("/cached.bin") == expected));
+    disk.core->start(disk.meta);
+    disk.save("/new.txt", "new");
+    disk.settle();
+    // Once sent, what was changed here still opens without a network.
+    disk.data.hook = [](std::string_view) { throw Error("no network"); };
+    CHECK((disk.read("/cached.bin") == expected));
+    CHECK(disk.read("/new.txt") == "new");
+    disk.end();
+    CHECK((machine.get("/cached.bin") == expected));
+    CHECK(machine.get("/far.bin").size() == 2 * block);
+}
+
+TEST_CASE("write: a file changed in part keeps the blocks it needs, whatever happens to its older version") {
+    const Folder channels;
+    Machine machine(channels);
+    auto expected = random_content(3 * block);
+    machine.put(expected, "/a.bin");
+    const auto change = [&](Disk& disk, std::uint64_t offset, std::string_view text) {
+        const auto handle = disk.open("/a.bin");
+        CHECK(disk.write(handle, offset, text));
+        disk.core->close(handle);
+        expected.replace(offset, text.size(), text);
+    };
+    {
+        Disk disk(machine, channels);
+        const auto reader = disk.open("/a.bin", OpenMode::read);  // the next change still starts from the first version
+        change(disk, 5, "one");
+        disk.settle();
+        disk.data.hook = [](std::string_view operation) {
+            if (operation == "put") throw Error("cut");
+        };
+        change(disk, block + 5, "two");
+        disk.core->close(reader);
+    }
+    SECTION("erased by gc") {
+        std::this_thread::sleep_for(1100ms);  // the dates of the messages are in seconds
+        Index index(machine.index_file);
+        collect_garbage(index, machine.data, machine.meta, machine.writer, 0, false);
+    }
+    SECTION("unknown to a fresh index") { machine.rebuild(); }
+    std::string name = "/a.bin";
+    SECTION("replaced by another computer") {
+        Machine other(channels);
+        other.rebuild();
+        other.take_over();
+        other.put("theirs", "/a.bin");
+        machine.rebuild();
+        machine.take_over();
+        name = "/a (recovered).bin";
+    }
+    Disk disk(machine, channels);
+    disk.settle();
+    disk.end();
+    CHECK((machine.get(name) == expected));
+    if (name != "/a.bin") CHECK(machine.get("/a.bin") == "theirs");
+    machine.rebuild();
     Index index(machine.index_file);
     CHECK(verify(index, machine.data, true) == 0);
 }
@@ -507,7 +638,7 @@ bool crash(int last_step, int delay_us) {
     const Folder channels;
     Machine machine(channels);
     machine.frames_per_block = 1;
-    const std::string old(frame + 100, 'o');
+    const std::string old(2 * frame + 100, 'o');  // its last block is never changed
     machine.put(old, "/old.bin");
     machine.put("document 1", "/doc.txt");
     machine.put("gone", "/gone.txt");
@@ -531,6 +662,10 @@ bool crash(int last_step, int delay_us) {
         if (has('N') || exists("/new.bin")) CHECK((disk.read("/new.bin") == std::string(frame + 10, 'n')));
         const auto now = disk.read("/old.bin");
         CHECK((now == changed || (!has('O') && now == old)));
+        if (exists("/old (recovered).bin")) {
+            const auto kept = disk.read("/old (recovered).bin");
+            CHECK((now == old && (kept == changed || kept == std::string(old).replace(3, 2, "XX"))));
+        }
         const auto document = disk.read("/doc.txt");
         CHECK((document == "document 2" || (!has('D') && document == "document 1")));
         CHECK((!exists("/gone.txt") || !has('G')));

@@ -2,6 +2,7 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <format>
 #include <iterator>
 
@@ -10,6 +11,35 @@
 #include "platform/platform.hpp"
 
 namespace tgdisk {
+
+StagedFile::Part StagedFile::part(std::uint64_t offset, std::uint64_t end) const {
+    constexpr std::uint64_t payload = FrameCodec::frame_payload;
+    const auto staged = [&](std::uint64_t position) {
+        const auto bit = position / payload;
+        return position >= base_size || (bit / 8 < frames.size() && std::to_integer<int>(frames[bit / 8] >> (bit % 8)) % 2 == 1);
+    };
+    const bool here = staged(offset);
+    while (offset < end && staged(offset) == here)
+        offset = offset >= base_size ? end : std::min({end, base_size, (offset / payload + 1) * payload});
+    return {here, offset};
+}
+
+std::uint64_t StagedFile::staged_bytes(std::uint64_t begin, std::uint64_t end) const {
+    std::uint64_t sum = 0;
+    while (begin < end) {
+        const auto next = part(begin, end);
+        if (next.staged) sum += next.end - begin;
+        begin = next.end;
+    }
+    return sum;
+}
+
+void StagedFile::add_frames(std::uint64_t begin, std::uint64_t end) {
+    for (auto bit = begin / FrameCodec::frame_payload; bit * FrameCodec::frame_payload < end; ++bit) {
+        if (bit / 8 >= frames.size()) frames.resize(bit / 8 + 1);
+        frames[bit / 8] |= std::byte{1} << (bit % 8);
+    }
+}
 
 Index::Index(const std::filesystem::path& file) : db_(open_database(file)) {
     execute("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
@@ -177,13 +207,13 @@ bool Index::sent(std::int64_t ino) {
     return Statement(db_.get(), "SELECT 1 FROM inodes WHERE ino = ? AND current_gen IS NOT NULL", ino).step();
 }
 
-#define STAGED_COLUMNS "SELECT file, ino, complete, size, mtime_ns, ready_ns FROM staged s "
+#define STAGED_COLUMNS "SELECT file, ino, complete, size, mtime_ns, ready_ns, base_size, frames FROM staged s "
 
 std::vector<StagedFile> Index::read_staged(Statement row) {
     std::vector<StagedFile> files;
     while (row.step())
         files.push_back({row.text(0), row.integer(1), row.integer(2) != 0, static_cast<std::uint64_t>(row.integer(3)),
-                         row.integer(4), row.integer(5)});
+                         row.integer(4), row.integer(5), static_cast<std::uint64_t>(row.integer(6)), row.blob(7)});
     return files;
 }
 
@@ -213,16 +243,45 @@ std::variant<StagedFile, std::int64_t> Index::next_staged(std::int64_t now_ns, s
     return next.integer(0);
 }
 
-void Index::stage(const StagedFile& file) {
-    Statement(db_.get(), "INSERT INTO staged (file, ino, complete, size, mtime_ns, ready_ns) VALUES (?, ?, ?, ?, ?, ?)",
+void Index::stage(const StagedFile& file, const File& base) {
+    Statement(db_.get(), R"(
+        INSERT INTO staged (file, ino, complete, size, mtime_ns, ready_ns, base_size, frames) VALUES (?, ?, ?, ?, ?, ?, ?, ?))",
               file.file, file.ino, std::int64_t{file.complete}, static_cast<std::int64_t>(file.size), file.mtime_ns,
-              file.ready_ns)
+              file.ready_ns, static_cast<std::int64_t>(file.base_size), file.frames)
+        .step();
+    for (std::size_t i = 0; i < base.blocks.size(); ++i)
+        Statement(db_.get(), R"(
+            INSERT INTO staged_base (file, block_index, file_id, block_uid, message_id, data_size, frame_hashes)
+            VALUES (?, ?, ?, ?, ?, ?, ?))",
+                  file.file, static_cast<std::int64_t>(i), base.file_id, base.blocks[i].uid, base.blocks[i].message_id,
+                  static_cast<std::int64_t>(base.blocks[i].data_size), base.blocks[i].frame_hashes)
+            .step();
+}
+
+File Index::staged_base(const std::string& file) {
+    File base;
+    Statement row(db_.get(), R"(
+        SELECT s.file_id, block_uid, s.message_id, s.data_size, coalesce(nullif(b.frame_hashes, x''), s.frame_hashes)
+        FROM staged_base s LEFT JOIN blocks b USING (block_uid) WHERE file = ? ORDER BY block_index)",
+                  file);
+    while (row.step()) {
+        base.file_id = row.id(0);
+        base.blocks.push_back({row.id(1), row.integer(2), static_cast<std::uint64_t>(row.integer(3)), row.blob(4)});
+    }
+    return base;
+}
+
+void Index::update_staged(const StagedFile& file) {
+    Statement(db_.get(), R"(
+        UPDATE staged SET ino = ?, complete = ?, size = ?, mtime_ns = ?, ready_ns = ?, base_size = ?, frames = ? WHERE file = ?)",
+              file.ino, std::int64_t{file.complete}, static_cast<std::int64_t>(file.size), file.mtime_ns, file.ready_ns,
+              static_cast<std::int64_t>(file.base_size), file.frames, file.file)
         .step();
 }
 
 void Index::complete_staged(const StagedFile& file) {
-    Statement(db_.get(), "DELETE FROM staged WHERE ino = ?", file.ino).step();
-    stage(file);
+    Statement(db_.get(), "DELETE FROM staged WHERE ino = ? AND file <> ?", file.ino, file.file).step();
+    update_staged(file);
 }
 
 void Index::unstage(const std::string& file) { Statement(db_.get(), "DELETE FROM staged WHERE file = ?", file).step(); }
@@ -257,7 +316,8 @@ void Index::stage_block(std::int64_t ino, std::uint32_t block_index, const Block
 
 std::set<BlockUid> Index::staged_block_uids() {
     std::set<BlockUid> uids;
-    for (Statement row(db_.get(), "SELECT block_uid FROM staged_blocks"); row.step();) uids.insert(row.id(0));
+    for (Statement row(db_.get(), "SELECT block_uid FROM staged_blocks UNION SELECT block_uid FROM staged_base"); row.step();)
+        uids.insert(row.id(0));
     return uids;
 }
 
@@ -277,7 +337,8 @@ std::map<BlockUid, MessageId> Index::expired_blocks(std::int64_t time_ns) {
     Statement row(db_.get(), R"(
         SELECT block_uid, message_id FROM blocks b WHERE NOT EXISTS (
             SELECT 1 FROM generation_blocks JOIN generations g USING (file_id, gen)
-            WHERE block_uid = b.block_uid AND (g.state <> 'OBSOLETE' OR coalesce(g.obsolete_ns, ?1) >= ?1)))",
+            WHERE block_uid = b.block_uid AND (g.state <> 'OBSOLETE' OR coalesce(g.obsolete_ns, ?1) >= ?1))
+        AND block_uid NOT IN (SELECT block_uid FROM staged_base))",
                   time_ns);
     while (row.step()) blocks.emplace(row.id(0), row.integer(1));
     return blocks;
@@ -287,6 +348,10 @@ std::set<BlockUid> Index::block_uids() {
     std::set<BlockUid> uids;
     for (Statement row(db_.get(), "SELECT block_uid FROM blocks"); row.step();) uids.insert(row.id(0));
     return uids;
+}
+
+bool Index::has_block(const BlockUid& uid) {
+    return Statement(db_.get(), "SELECT 1 FROM blocks WHERE block_uid = ?", uid).step();
 }
 
 std::uint64_t Index::total_size() {

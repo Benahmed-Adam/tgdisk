@@ -59,7 +59,7 @@ A new computer therefore finds every disk of the account when it logs in. Only c
 
 ### Writing a file
 
-1. The data goes to the staging. For an existing file, tgdisk prepares a working copy; what was there before is not touched until the new contents are complete. Until milestone 5, that copy contains the whole file, so it is refused above 256 MiB if the file must be downloaded.
+1. The data goes to the staging. For an existing file, tgdisk prepares a working copy; what was there before is not touched until the new contents are complete. That copy only holds the frames that change; the others still come from the blocks of the older version. Writing to part of a frame first downloads that frame, a whole frame or an append downloads nothing.
 2. Once the file is closed and has gone 5 seconds without a write (default), its size and hashes are computed. The generation becomes `STAGED`.
 3. The transport sends the new or modified blocks to DATA and records their `message_id` in SQLite.
 4. When all the blocks are confirmed, a journal segment is published to META.
@@ -152,7 +152,7 @@ Planned: a checkpoint, a compressed copy of the database, published then pinned 
 | Moment of the stop | State at restart | Recovery |
 |---|---|---|
 | During the copy to the staging | Incomplete new file | The partial copy is deleted |
-| During a modification | Working copy not closed | Back to the previous version, copy kept as `name (recovered).ext` |
+| During a modification | Working copy not closed | Back to the previous version, copy kept as `name (recovered).ext` if something was written. It is a file of its own: all its blocks are sent, even those that did not change |
 | While a block is being sent | Block without `message_id` | The whole block is sent again |
 | Block sent, confirmation lost | Message on DATA, unknown to the index | `block_uid` is looked up in recent messages, then attached |
 | All blocks sent, segment not published | `UPLOADING` generation | The pending segment is published |
@@ -205,13 +205,13 @@ tgdisk runs in the session of the user, never as administrator: a disk mounted b
 | Permissions per file, owners | Not managed, access reserved for the user of the session |
 | Alternate streams, extended attributes, links | Not supported |
 
-### Editing with a double-click (milestone 5)
+### Editing with a double-click
 
 1. The double-click opens the file. tgdisk downloads the frames missing from the cache while the application waits.
 2. On saving, the first write creates a working copy in the staging. The unmodified parts still come from the old generation.
 3. The saved version is visible at once to all applications.
 4. After the file is closed and 5 seconds of calm, tgdisk creates a generation. Several Ctrl+S in a row therefore only cause one upload.
-5. The modified blocks are completed if needed, then sent. The others are reused.
+5. The modified blocks are completed if needed, then sent. The others are reused without being read. What was just sent enters the cache, so that the file still opens without a network; a file of several blocks copied or replaced whole does not, it would push everything else out.
 
 WinFsp asks for operations to be accepted until `Close`, which follows `Cleanup`. A late write reopens the working copy and creates one more generation.
 
@@ -285,7 +285,7 @@ Most tests go through the local store and run without a Telegram account. Tests 
 | Rebuilding | The tree obtained after deleting the index is identical to the original |
 | Modification | Random writes, truncations and appends give the same file as on a local disk, and only the blocks touched are sent again |
 | Sudden stop | Process killed at each step of a write and at random moments, then recovery without losing a closed file |
-| Applications (planned) | Notepad, Word, Excel, VS Code and LibreOffice |
+| Applications | By hand on a local folder: Notepad, Word, Excel and VS Code change a file without a network, and it is identical once sent and read back. LibreOffice is still to be tried |
 
 ## Milestones
 

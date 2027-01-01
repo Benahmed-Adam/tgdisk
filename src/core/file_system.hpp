@@ -98,7 +98,6 @@ public:
 private:
     struct Node;
     struct OpenFile;
-    struct Position;
     using Lock = std::unique_lock<std::mutex>;
 
     void recover();
@@ -107,16 +106,19 @@ private:
     std::shared_ptr<OpenFile> find(Handle handle);
     Handle add(std::shared_ptr<Node> node, bool write);
     std::shared_ptr<Node> load(const Entry& entry);
-    FrameCache::Frame frame(OpenFile& file, const Position& position);
+    FrameCache::Frame frame(OpenFile& file, const CachedFile::Position& position, std::uint64_t needed);
 
     Status prepare(Node& node, std::uint64_t kept);
-    bool grow(Node& node, std::uint64_t size);
+    bool grow(Node& node, std::uint64_t size, std::uint64_t taken);
     void shrink(Node& node, std::uint64_t size);
+    void complete(Node& node, std::uint64_t begin, std::uint64_t end);
+    void keep_parts(Node& node, StagedFile parts);
     void finish(Node& node);
     void detach(std::int64_t ino);
 
     // `index_mutex_` is held.
     std::uint64_t used();
+    std::uint64_t room(const StagedFile& staged);
     Entry current(Entry entry);
     Status check_parent(const TgPath& path);
     Status check_removal(const TgPath& path);
