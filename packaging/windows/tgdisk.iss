@@ -20,37 +20,44 @@ ChangesEnvironment=yes
 WizardStyle=modern
 SolidCompression=yes
 OutputBaseFilename=tgdisk-{#Version}-setup
-UninstallDisplayIcon={app}\tgdisk.exe
+UninstallDisplayIcon={app}\tgdiskw.exe
+SetupIconFile=..\..\apps\tgdiskw\tgdisk.ico
 
 [Messages]
 WelcomeLabel2=This will install [name/ver] on your computer.%n%ntgdisk uses WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp. If it is missing, it is installed too, and Windows asks for administrator rights.
 
 [Tasks]
-Name: startup; Description: "Mount my disks when I sign in to Windows"
+Name: startup; Description: "Start tgdisk and mount my disks when I sign in to Windows"
 Name: path; Description: "Add tgdisk to the PATH, to use it from a terminal"
 
 [Files]
 Source: "{#Programs}\tgdisk.exe"; DestDir: "{app}"
 Source: "{#Programs}\tgdiskd.exe"; DestDir: "{app}"
+Source: "{#Programs}\tgdiskw.exe"; DestDir: "{app}"
 Source: "..\..\LICENSE"; DestDir: "{app}"
 Source: "..\..\README.md"; DestDir: "{app}"
 Source: "{#Notices}"; DestName: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"
 Source: "{#WinFsp}"; DestName: "winfsp.msi"; Flags: dontcopy
 
 [Icons]
-Name: "{userprograms}\tgdisk\Set up tgdisk"; Filename: "{app}\tgdisk.exe"; Parameters: "setup"
-Name: "{userprograms}\tgdisk\Mount my disks"; Filename: "{app}\tgdisk.exe"; Parameters: "mount"
-Name: "{userprograms}\tgdisk\Unmount my disks"; Filename: "{app}\tgdisk.exe"; Parameters: "unmount"
+Name: "{userprograms}\tgdisk\tgdisk"; Filename: "{app}\tgdiskw.exe"
 Name: "{userprograms}\tgdisk\Uninstall tgdisk"; Filename: "{uninstallexe}"
-Name: "{userstartup}\tgdisk"; Filename: "{app}\tgdiskd.exe"; Tasks: startup
+Name: "{userstartup}\tgdisk"; Filename: "{app}\tgdiskw.exe"; Parameters: "--startup"; Tasks: startup
+
+; Shortcuts of version 0.2.0, which the window replaces.
+[InstallDelete]
+Type: files; Name: "{userprograms}\tgdisk\Set up tgdisk.lnk"
+Type: files; Name: "{userprograms}\tgdisk\Mount my disks.lnk"
+Type: files; Name: "{userprograms}\tgdisk\Unmount my disks.lnk"
 
 [Registry]
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:PathWithApp}"; Tasks: path
 
 [Run]
-Filename: "{app}\tgdisk.exe"; Parameters: "setup"; Description: "Set up tgdisk now: log in to Telegram and create a disk"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\tgdiskw.exe"; Description: "Open tgdisk"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
+Filename: "{app}\tgdiskw.exe"; Parameters: "--quit"; RunOnceId: "quit"
 Filename: "{app}\tgdisk.exe"; Parameters: "unmount"; Flags: runhidden; RunOnceId: "unmount"
 
 [Code]
@@ -90,12 +97,14 @@ begin
   Result := Result + ExpandConstant('{app}');
 end;
 
-{ A mounted disk would keep the programs in use during an update. }
+{ The icon and a mounted disk would keep the programs in use during an update. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
   Result := '';
+  if FileExists(ExpandConstant('{app}\tgdiskw.exe')) then
+    Exec(ExpandConstant('{app}\tgdiskw.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
   if FileExists(ExpandConstant('{app}\tgdisk.exe')) then
     Exec(ExpandConstant('{app}\tgdisk.exe'), 'unmount', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;

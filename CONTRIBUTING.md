@@ -13,7 +13,7 @@ The [README](README.md#building) lists the tools and the commands to build. [doc
 
 | Folder | Contents |
 |---|---|
-| `apps/` | The `tgdisk` command and the `tgdiskd` daemon |
+| `apps/` | The `tgdisk` command, the `tgdiskd` daemon, and `tgdiskw`, the icon and its window |
 | `src/core/` | File system, uploads, maintenance. Knows neither WinFsp nor Telegram |
 | `src/index/`, `src/meta/` | Local index (SQLite), and journal kept on Telegram |
 | `src/codec/`, `src/cache/` | Block format, and cache of what was downloaded |
@@ -36,6 +36,7 @@ Then, from `build\windows\RelWithDebInfo`:
 .\tgdisk --config C:\tgdisk-dev\config.toml --local-store C:\tgdisk-dev\store create Test --size 1GB
 .\tgdisk --config C:\tgdisk-dev\config.toml --local-store C:\tgdisk-dev\store mount
 .\tgdisk --config C:\tgdisk-dev\config.toml --local-store C:\tgdisk-dev\store unmount
+.\tgdiskw --config C:\tgdisk-dev\config.toml --local-store C:\tgdisk-dev\store
 ```
 
 Try on the real service only by hand, with a dedicated account and your own `api_id`. The automatic tests never connect to Telegram.

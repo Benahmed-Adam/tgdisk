@@ -14,7 +14,7 @@ tgdisk is not a backup: Telegram can close an account or change its limits. Use 
 
 Download `tgdisk-<version>-setup.exe` from the [latest release](https://github.com/Benahmed-Adam/tgdisk/releases/latest), or [build it](#building).
 
-The installer works for the current user, on 64-bit Windows 10 (version 1903) or later. It adds the programs, the WinFsp driver if it is missing, and, if you want, mounting at sign-in and the `tgdisk` command in the PATH. Its last page opens the guided setup, also found in the Start menu. Only WinFsp asks for administrator rights.
+The installer works for the current user, on 64-bit Windows 10 (version 1903) or later. It adds the window, the `tgdisk` command, and the WinFsp driver if it is missing. Unless you untick them, it also starts tgdisk when you sign in to Windows and adds the command to the PATH. Its last page opens the window. Only WinFsp asks for administrator rights.
 
 The installer is not signed: Windows SmartScreen may show a warning, and "More info" then lets you run it.
 
@@ -29,9 +29,9 @@ To uninstall, choose "Uninstall tgdisk" in the Start menu, or "tgdisk" among the
 
 1. Use a dedicated Telegram account, and keep another copy of your files.
 2. Create an `api_id` with that account on <https://my.telegram.org>.
-3. `tgdisk setup` asks for everything needed: the login, then the name, size and letter of the first disk. It then mounts it.
+3. Open tgdisk from the Start menu and choose "Log in". It asks for everything needed in a console, as `tgdisk setup` does: the login, then the name, size and letter of the first disk. It then mounts it.
 
-The same thing, step by step:
+The same thing in a terminal, step by step:
 
 ```powershell
 tgdisk login                                    # asks for the api_id, phone number and code, then adds the existing disks
@@ -48,6 +48,16 @@ tgdisk delete Documents                         # for good, with all its files: 
 - The size is the limit you choose: nothing is reserved on Telegram. Units are those of Explorer, where 1 GB is 1,024 MB.
 - `tgdisk delete` erases the two channels of a disk, and what this computer keeps of it, files never sent included. Nothing brings them back. Unmount the disks first. If it is interrupted, run it again. On the other computers that use the disk, run it too, to remove it from their configuration.
 - To stop using a disk on one computer without deleting it, remove its `[[disks]]` section from the configuration. The next `tgdisk login` brings it back.
+
+## The window
+
+tgdisk stays next to the clock, often among the hidden icons, behind the `^` of the taskbar. Click its icon to open the window, or right-click it to open, mount or unmount the disks. The icon is gray while no disk is mounted, and it warns you when a disk has a problem.
+
+- The window creates, changes and deletes disks, and frees up the space of deleted files. It shows what is not on Telegram yet.
+- It runs the `tgdisk` command for you: use either one, or both.
+- Changing a disk unmounts them all for a moment. Close the files open on them first.
+- Closing the window leaves the icon. "Exit", in the menu of the icon, leaves the disks mounted.
+- To stop tgdisk from starting with Windows, turn it off in the Windows settings, under Apps > Startup.
 
 ## Files
 
@@ -106,7 +116,7 @@ cmake --build --preset windows
 ctest --preset windows
 ```
 
-`tgdisk.exe` and `tgdiskd.exe` are then in `build/windows/RelWithDebInfo`.
+`tgdisk.exe`, `tgdiskd.exe` and `tgdiskw.exe`, the window, are then in `build/windows/RelWithDebInfo`.
 
 `packaging\windows\build-installer.ps1` then makes the installer in `build/installer`, with [Inno Setup](https://jrsoftware.org/isdl.php). GitHub does it on every push, installs it and uninstalls it. Pushing a tag such as `v0.1.0`, equal to the version in `CMakeLists.txt`, publishes the release.
 

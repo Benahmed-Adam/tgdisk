@@ -1,5 +1,5 @@
 # Chains mount, status and unmount on a local folder, without a Telegram account.
-# cmake -DTGDISK=<executable> -DWORK=<working folder, erased> -P daemon.cmake
+# cmake -DTGDISK=<executable> -DTGDISKW=<window> -DWORK=<working folder, erased> -P daemon.cmake
 
 foreach(letter Z Y X W V U S R Q P)
   if(NOT EXISTS "${letter}:/")
@@ -202,4 +202,25 @@ expect("${disk}  Guided: 0 bytes used of 30.0 GB")
 if(NOT EXISTS "${disk}/")
   stop("the disk of the guided setup is not mounted")
 endif()
+tgdisk(0 unmount)
+
+# The icon that starts with Windows mounts the disks, and leaves them mounted when it closes.
+execute_process(COMMAND powershell -NoProfile -Command
+                        "Start-Process '${TGDISKW}' '--config config.toml --local-store channels --startup'"
+                WORKING_DIRECTORY "${WORK}")
+foreach(attempt RANGE 30)
+  if(EXISTS "${disk}/")
+    break()
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 1)
+endforeach()
+if(NOT EXISTS "${disk}/")
+  stop("the icon did not mount the disk")
+endif()
+execute_process(COMMAND "${TGDISKW}" --config config.toml --quit WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE code TIMEOUT 60)
+if(NOT code EQUAL 0)
+  stop("the icon did not close: ${code}")
+endif()
+tgdisk(0 status)
+expect("${disk}  Guided: ")
 tgdisk(0 unmount)

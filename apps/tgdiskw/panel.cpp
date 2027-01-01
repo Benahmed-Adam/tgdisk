@@ -1,0 +1,57 @@
+#include "panel.hpp"
+
+#include <algorithm>
+#include <string_view>
+
+namespace tgdisk {
+
+Status parse_status(const std::string& text) {
+    constexpr std::string_view connection = "Telegram: ", waiting = "waiting to be sent: ", not_mounted = "not mounted, ",
+                               used = " used of ", read_only = ", read-only";
+    Status status;
+    DiskStatus* disk = nullptr;
+    for (std::size_t start = 0; start < text.size();) {
+        const auto end = std::min(text.find('\n', start), text.size());
+        auto line = std::string_view(text).substr(start, end - start);
+        start = end + 1;
+        if (line.starts_with(connection)) {
+            status.connection = line.substr(connection.size());
+        } else if (line.starts_with("    ") && disk) {
+            line.remove_prefix(4);
+            if (line.starts_with(waiting)) disk->waiting = line.substr(waiting.size());
+            else disk->problem += (disk->problem.empty() ? "" : "\n") + std::string(line);
+        } else if (line.size() > 4 && line.substr(1, 3) == ":  ") {
+            disk = &status.disks[std::string(line.substr(0, 2))];
+            // A disk name has no colon.
+            const auto state = line.substr(std::min(line.find(": ", 4), line.size() - 2) + 2);
+            disk->mounted = !state.starts_with(not_mounted);
+            if (disk->mounted) {
+                disk->used = state.substr(0, state.find(used));
+                disk->read_only = state.ends_with(read_only);
+            } else {
+                disk->problem = state.substr(not_mounted.size());
+            }
+        } else {
+            disk = nullptr;
+            if (!line.starts_with("Cache: ")) status.others += std::string(line) + '\n';
+        }
+    }
+    return status;
+}
+
+Outcome run_unmounted(const Run& run, const std::vector<std::string>& arguments, const std::string& input, Remount remount) {
+    const auto unmount = run({"unmount"}, "");
+    if (!unmount.done) return unmount;
+    auto outcome = run(arguments, input);
+    const bool mounted = unmount.output.find("Disks unmounted") != std::string::npos;
+    if (remount == Remount::always ? outcome.done || mounted : mounted && !(remount == Remount::unless_done && outcome.done)) {
+        const auto mount = run({"mount"}, "");
+        if (!mount.done) {
+            outcome.done = false;
+            outcome.output += mount.output;
+        }
+    }
+    return outcome;
+}
+
+}  // namespace tgdisk

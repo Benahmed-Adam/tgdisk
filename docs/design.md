@@ -242,7 +242,11 @@ Prefetching starts after three frames read in order. It requests 4 frames ahead,
 
 The disks mount even without a network. The tree and the cached frames stay readable, the rest gives a read error after 30 seconds. On stopping, tgdisk finishes local writes and unmounts, without waiting for uploads, which resume at the next start.
 
-The installer offers to start the daemon when the user signs in, with a shortcut in the Startup folder. A Windows service is ruled out, because it runs outside the session of the user.
+The installer offers to start tgdisk when the user signs in, with a shortcut in the Startup folder. It opens the icon, which mounts the disks. A Windows service is ruled out, because it runs outside the session of the user.
+
+## Icon and window
+
+`tgdiskw` shows an icon next to the clock and a window. It contains no logic of its own about the disks: every change runs `tgdisk.exe`, whose checks and tests then apply, and what it shows comes from the configuration, the index and the answer of the daemon to `status`. Commands refused while the disks are mounted are surrounded by `unmount` and `mount`, even if they fail. The login stays in a console, the only place where codes and passwords are typed.
 
 ## Commands
 

@@ -1,0 +1,43 @@
+#pragma once
+
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace tgdisk {
+
+// What the window shows, read from the answer of the daemon to "status".
+struct DiskStatus {
+    bool mounted = false;
+    bool read_only = false;
+    std::string used;
+    std::string waiting;  // what is not on Telegram yet
+    std::string problem;
+};
+
+struct Status {
+    std::string connection;
+    std::map<std::string, DiskStatus> disks;  // by letter, such as "T:"
+    std::string others;                       // disks of the account missing on this computer
+};
+
+Status parse_status(const std::string& text);
+
+// A command of tgdisk.exe that ended, with everything it printed.
+struct Outcome {
+    bool done = false;
+    std::string output;
+};
+using Run = std::function<Outcome(const std::vector<std::string>& arguments, const std::string& input)>;
+
+enum class Remount {
+    as_before,  // only if the disks were mounted
+    always,
+    unless_done,  // as before, but not if the command succeeds: it deletes the last disk
+};
+
+// Runs a command that is refused while the disks are mounted: unmounts them first, and mounts them again even if it fails.
+Outcome run_unmounted(const Run& run, const std::vector<std::string>& arguments, const std::string& input, Remount remount);
+
+}  // namespace tgdisk

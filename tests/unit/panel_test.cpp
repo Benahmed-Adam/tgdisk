@@ -1,0 +1,77 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "../../apps/tgdiskw/panel.hpp"
+
+using namespace tgdisk;
+
+TEST_CASE("the window reads the status of the daemon") {
+    const auto status = parse_status(
+        "Telegram: connected\n"
+        "T:  Videos é: 1.5 GB used of 2.0 TB\n"
+        "    waiting to be sent: 2 files (3.0 MB), 1 change\n"
+        "    upload postponed: cut\n"
+        "U:  Documents: 0 bytes used of 100 GB, read-only\n"
+        "V:  Other: not mounted, V: is already in use on this computer\n"
+        "Not on this computer yet: Music. Run \"tgdisk unmount\", then \"tgdisk login\".\n"
+        "Cache: 1.0 GB of 20.0 GB\n");
+    CHECK(status.connection == "connected");
+    REQUIRE(status.disks.size() == 3);
+    const auto& videos = status.disks.at("T:");
+    CHECK(videos.mounted);
+    CHECK_FALSE(videos.read_only);
+    CHECK(videos.used == "1.5 GB");
+    CHECK(videos.waiting == "2 files (3.0 MB), 1 change");
+    CHECK(videos.problem == "upload postponed: cut");
+    CHECK(status.disks.at("U:").read_only);
+    CHECK(status.disks.at("U:").waiting.empty());
+    CHECK_FALSE(status.disks.at("V:").mounted);
+    CHECK(status.disks.at("V:").problem == "V: is already in use on this computer");
+    CHECK(status.others == "Not on this computer yet: Music. Run \"tgdisk unmount\", then \"tgdisk login\".\n");
+
+    for (const auto* text : {"", "\n", "T:  ", "T:  x", "T:  x:", "    alone", "Telegram: "}) CHECK_NOTHROW(parse_status(text));
+}
+
+TEST_CASE("the window unmounts the disks for a change, and mounts them again") {
+    std::vector<std::string> ran;
+    bool mounted = true, change_works = true, mount_works = true;
+    const Run run = [&](const std::vector<std::string>& arguments, const std::string& input) -> Outcome {
+        ran.push_back(arguments.front());
+        if (arguments.front() == "unmount") return {true, mounted ? "Disks unmounted.\n" : "No disk mounted.\n"};
+        if (arguments.front() == "mount") return {mount_works, mount_works ? "" : "letter taken\n"};
+        CHECK(input == "delete\n");
+        return {change_works, change_works ? "deleted\n" : "refused\n"};
+    };
+    const auto change = [&](Remount remount) {
+        ran.clear();
+        return run_unmounted(run, {"change"}, "delete\n", remount);
+    };
+    using Steps = std::vector<std::string>;
+    const Steps both{"unmount", "change", "mount"}, left{"unmount", "change"};
+
+    CHECK(change(Remount::as_before).done);
+    CHECK(ran == both);
+    CHECK(change(Remount::unless_done).done);
+    CHECK(ran == left);
+    change_works = false;
+    for (const auto remount : {Remount::as_before, Remount::always, Remount::unless_done}) {
+        const auto outcome = change(remount);
+        CHECK_FALSE(outcome.done);
+        CHECK(outcome.output == "refused\n");
+        CHECK(ran == both);
+    }
+
+    mounted = false;
+    CHECK_FALSE(change(Remount::always).done);
+    CHECK(ran == left);
+    change_works = true;
+    CHECK(change(Remount::as_before).done);
+    CHECK(ran == left);
+    mount_works = false;
+    const auto outcome = change(Remount::always);
+    CHECK(ran == both);
+    CHECK_FALSE(outcome.done);
+    CHECK(outcome.output == "deleted\nletter taken\n");
+
+    const Run stuck = [&](const auto&, const auto&) { return Outcome{false, "no answer"}; };
+    CHECK(run_unmounted(stuck, {"change"}, "", Remount::always).output == "no answer");
+}
