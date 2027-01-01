@@ -41,11 +41,12 @@ std::string size_text(std::uint64_t bytes);
 // A missing file gives the default values.
 Config load_config(const std::filesystem::path& file);
 
-// Text of the configuration file with one more disk, or with a new size or letter for an existing one. Throws Error if the
+// Text of the configuration file with one more disk, one less, or a new size or letter for an existing one. Throws Error if the
 // result would be refused. Comments and other settings are kept, and nothing is written.
 std::string add_disk(const std::filesystem::path& file, const DiskConfig& disk);
 std::string change_disk(const std::filesystem::path& file, const std::string& name, std::optional<std::uint64_t> size,
                         const std::optional<std::string>& letter);
+std::string remove_disk(const std::filesystem::path& file, const std::string& name);
 void save_config(const std::filesystem::path& file, const std::string& text);
 
 }  // namespace tgdisk

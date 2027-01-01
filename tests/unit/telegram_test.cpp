@@ -70,6 +70,7 @@ struct Telegram {
     static inline Telegram* current = nullptr;
     static inline void (*log)(int, const char*) = nullptr;  // where TDLib writes its log
     std::map<std::int64_t, Channel> channels;
+    std::int64_t undeletable = 0;  // channel whose deletion is refused
     std::deque<Failure> failures;  // to be produced, in order
     std::string step = "ready";    // login step
     struct Download {
@@ -192,6 +193,12 @@ private:
             case td_api::setChatDescription::ID: {
                 const auto& request = static_cast<td_api::setChatDescription&>(function);
                 channels.at(request.chat_id_).description = request.description_;
+                return check(true);
+            }
+            case td_api::deleteChat::ID: {
+                const auto id = static_cast<td_api::deleteChat&>(function).chat_id_;
+                if (id == undeletable) return error("Have no rights");
+                channels.erase(id);
                 return check(true);
             }
             case td_api::createNewSupergroupChat::ID: {
@@ -666,6 +673,29 @@ TEST_CASE("Telegram: the disks of the account are found with their size") {
         REQUIRE(disks.size() == 1);
         CHECK(disks[0].size == 0);
     }
+}
+
+TEST_CASE("Telegram: a disk is deleted with its two channels and nothing else") {
+    const Folder folder;
+    Telegram server;
+    server.channels = {{-1, {"tgdisk A DATA"}}, {-2, {"tgdisk A META", true}}, {-3, {"tgdisk B DATA"}}, {-4, {"tgdisk B META"}},
+                       {-5, {"Holidays"}}, {-6, {"tgdisk A DATA", false, false}}};
+    const auto client = connect(folder);
+    // Identifiers changed by hand, or a disk of another account: nothing is touched.
+    CHECK_THROWS_MATCHES(client->delete_disk({"A", "T:", 1, -1, -5}), Error, MessageMatches(ContainsSubstring("Holidays")));
+    CHECK_THROWS_AS(client->delete_disk({"A", "T:", 1, -1, -4}), Error);
+    CHECK(client->delete_disk({"A", "T:", 1, -6, 0}) == 0);
+    CHECK(server.channels.size() == 6);
+
+    // Interrupted between the two channels, then run again.
+    server.undeletable = -2;
+    CHECK_THROWS_AS(client->delete_disk({"A", "T:", 1, -1, -2}), Error);
+    CHECK_FALSE(server.channels.contains(-1));
+    server.undeletable = 0;
+    CHECK(client->delete_disk({"A", "T:", 1, -1, -2}) == 1);
+    CHECK(client->delete_disk({"A", "T:", 1, -1, -2}) == 0);
+    CHECK(server.channels.size() == 4);
+    CHECK(client->disks().size() == 1);
 }
 
 TEST_CASE("Telegram: login asks a refused question again and only keeps the api_id at the end") {

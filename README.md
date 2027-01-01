@@ -39,13 +39,15 @@ tgdisk create Videos --size 2TB                 # takes the first free letter
 tgdisk create Documents --size 100GB --letter U:
 tgdisk disks                                    # letter, name, space used and size of each disk
 tgdisk set Documents --size 200GB               # or --letter
+tgdisk delete Documents                         # for good, with all its files: asks for a confirmation
 ```
 
 - Each disk has two private channels, "tgdisk Videos DATA" and "tgdisk Videos META". The name is in their title and the size in their description, so the account knows its disks.
 - On another computer, or after losing the configuration, `tgdisk login` (or `tgdisk setup`) finds every disk of the account, with its size and its files. Each computer keeps its own drive letters. A size changed on one computer reaches the others the next time they mount.
 - Only one computer writes to a disk: the last one that did. On the others it is read-only, until you run `tgdisk takeover` there. Let the first one finish sending, and unmount it, before you do. Reading from several is fine.
 - The size is the limit you choose: nothing is reserved on Telegram. Units are those of Explorer, where 1 GB is 1,024 MB.
-- There is no command to delete a disk. To stop using one on a computer, remove its `[[disks]]` section from the configuration; the next `tgdisk login` brings it back. Its files stay on Telegram until you delete the two channels yourself.
+- `tgdisk delete` erases the two channels of a disk, and what this computer keeps of it, files never sent included. Nothing brings them back. Unmount the disks first. If it is interrupted, run it again. On the other computers that use the disk, run it too, to remove it from their configuration.
+- To stop using a disk on one computer without deleting it, remove its `[[disks]]` section from the configuration. The next `tgdisk login` brings it back.
 
 ## Files
 

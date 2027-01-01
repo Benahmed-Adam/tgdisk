@@ -33,6 +33,9 @@ public:
     std::vector<DiskConfig> disks();
     // Writes the name and the size of a disk to its channels, for the other computers.
     void describe_disk(const DiskConfig& disk);
+    // Deletes the channels of a disk, with all its files, for every computer. Returns how many were still there. Throws
+    // Error, before deleting anything, if one of them does not have the title of this disk.
+    int delete_disk(const DiskConfig& disk);
 
 private:
     friend class TelegramStore;

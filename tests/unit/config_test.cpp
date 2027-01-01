@@ -92,6 +92,27 @@ TEST_CASE("disks are added and changed without touching the rest") {
     CHECK_THROWS_AS(change_disk(folder.path / "missing.toml", "A", 1ull << 30, {}), Error);
 }
 
+TEST_CASE("a disk leaves the configuration without disturbing the rest") {
+    const Folder folder;
+    const auto file = folder.path / "config.toml";
+    const std::string start = "# mine\n[cache]\nmax_bytes = \"10GiB\"\n\n";
+    const std::string one = "[[disks]]\nname = \"One\"\nletter = \"T:\"\nsize = \"1GB\"  # small\n\n";
+    const std::string two = "[[disks]]\nsize = \"2GB\"\nname = \"Two\"\ndata_chat_id = -1\nmeta_chat_id = -2\nletter = \"U:\"\n\n";
+    const std::string rest = "# about the log\n[log]\nlevel = \"info\"";
+    write_file(file, start + one + two + rest);
+    CHECK(remove_disk(file, "one") == start + two + rest);
+    CHECK(remove_disk(file, "Two") == start + one + rest);
+    CHECK_THROWS_AS(remove_disk(file, "Three"), Error);
+    CHECK(read_file(file) == start + one + two + rest);
+
+    write_file(file, one + two.substr(0, two.size() - 2));  // no end of line
+    CHECK(remove_disk(file, "Two") == one);
+    write_file(file, one);
+    CHECK(remove_disk(file, "One").empty());
+    write_file(file, "disks = [{name = \"One\", letter = \"T:\", size = \"1GB\"},\n{name = \"Two\", letter = \"U:\", size = \"1GB\"}]\n");
+    CHECK_THROWS_AS(remove_disk(file, "One"), Error);
+}
+
 TEST_CASE("a second process is refused") {
     const Folder folder;
     const auto file = folder.path / "tgdisk.lock";

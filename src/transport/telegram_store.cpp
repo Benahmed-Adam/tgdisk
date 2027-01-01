@@ -565,6 +565,21 @@ void TelegramClient::describe_disk(const DiskConfig& disk) {
     }
 }
 
+int TelegramClient::delete_disk(const DiskConfig& disk) {
+    const auto channels = session_->owned_channels([](const std::string&) { return true; });
+    std::vector<std::int64_t> ids;
+    for (const auto& [id, suffix] : {std::pair(disk.data_chat_id, data_suffix), std::pair(disk.meta_chat_id, meta_suffix)}) {
+        const auto found = std::ranges::find(channels, id, &Session::Channel::id);
+        if (found == channels.end()) continue;  // already deleted
+        // The identifier comes from a file that can be changed by hand: never delete another channel.
+        if (const auto title = std::string(title_prefix) + disk.name + std::string(suffix); found->title != title)
+            throw Error(std::format("nothing was deleted: the channel \"{}\" should be named \"{}\"", found->title, title));
+        ids.push_back(id);
+    }
+    for (const auto id : ids) session_->call<td_api::ok>([&] { return td_api::make_object<td_api::deleteChat>(id); });
+    return static_cast<int>(ids.size());
+}
+
 TelegramStore::TelegramStore(std::shared_ptr<TelegramClient> client, std::int64_t chat_id)
     : client_(std::move(client)), chat_id_(chat_id) {}
 
