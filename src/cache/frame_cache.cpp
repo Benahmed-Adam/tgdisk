@@ -13,11 +13,11 @@
 
 namespace fs = std::filesystem;
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
-// Téléchargements simultanés, pour qu'un dossier de vidéos dont l'explorateur crée les miniatures ne sature pas la
-// connexion. La lecture anticipée n'en prend que la moitié : un saut trouve toujours une place.
+// Simultaneous downloads, so that a folder of videos for which Explorer builds thumbnails does not saturate the
+// connection. Prefetching only takes half of them: a seek always finds a slot.
 constexpr int max_downloads = 4;
 constexpr int max_prefetches = 2;
 
@@ -33,7 +33,7 @@ FrameCache::FrameCache(BlockStore& data, CacheOptions options, Learned learned)
     try {
         open();
     } catch (const Error& error) {
-        spdlog::warn("cache illisible, il repart de zéro : {}", error.what());
+        spdlog::warn("unreadable cache, starting over: {}", error.what());
         db_.reset();
         fs::remove_all(options_.folder);
         open();
@@ -53,7 +53,7 @@ FrameCache::~FrameCache() {
 
 void FrameCache::open() {
     fs::create_directories(options_.folder);
-    make_private(options_.folder);  // contenu des fichiers de l'utilisateur
+    make_private(options_.folder);  // contents of the user's files
     db_ = open_database(options_.folder / "cache.db");
     execute(db_.get(), R"(
         PRAGMA synchronous = NORMAL;
@@ -67,9 +67,9 @@ void FrameCache::open() {
         );
         CREATE INDEX IF NOT EXISTS frames_used ON frames(small, used);)");
     Statement check(db_.get(), "PRAGMA quick_check");
-    if (!check.step() || check.text(0) != "ok") throw Error("base abîmée");
+    if (!check.step() || check.text(0) != "ok") throw Error("damaged database");
 
-    // Un arrêt brutal peut laisser un fichier sans ligne. L'inverse est traité à la lecture.
+    // A crash can leave a file without a row. The opposite is handled on read.
     used_ = 0;
     std::set<std::string> known;
     for (Statement row(db_.get(), "SELECT uid, frame, size, used FROM frames"); row.step();) {
@@ -92,7 +92,7 @@ bool FrameCache::contains(const Key& key) {
     return Statement(db_.get(), "SELECT 1 FROM frames WHERE uid = ? AND frame = ?", key.uid, std::int64_t{key.index}).step();
 }
 
-// Trame gardée sur le disque, ou nullptr. Son hash est revérifié : un arrêt brutal a pu la tronquer.
+// Frame kept on the drive, or nullptr. Its hash is checked again: a crash may have truncated it.
 FrameCache::Frame FrameCache::load(const Key& key, const CachedBlock& block) {
     if (block.ref.frame_hashes.empty()) return nullptr;
     Statement row(db_.get(), "SELECT size FROM frames WHERE uid = ? AND frame = ?", key.uid, std::int64_t{key.index});
@@ -114,13 +114,13 @@ FrameCache::Frame FrameCache::load(const Key& key, const CachedBlock& block) {
 }
 
 void FrameCache::drop(const Key& key, std::uint64_t size) {
-    std::error_code ignored;  // un fichier resté là sera effacé au prochain démarrage
+    std::error_code ignored;  // a file left behind is deleted at the next start
     fs::remove(file(key), ignored);
     Statement(db_.get(), "DELETE FROM frames WHERE uid = ? AND frame = ?", key.uid, std::int64_t{key.index}).step();
     used_ -= size;
 }
 
-// Retire les trames les moins récentes, celles des petits fichiers en dernier. Faux si cela ne suffit pas.
+// Evicts the least recent frames, those of small files last. False if that is not enough.
 bool FrameCache::make_room(std::uint64_t size) {
     while (used_ + size > options_.max_bytes ||
            fs::space(options_.folder).available < options_.min_disk_free + size) {
@@ -137,11 +137,11 @@ bool FrameCache::make_room(std::uint64_t size) {
     return true;
 }
 
-// Un échec n'est pas une erreur de lecture : la trame est déjà en mémoire.
+// A failure is not a read error: the frame is already in memory.
 void FrameCache::store(const Fetch& fetch) {
     const View bytes = *fetch.frame;
     try {
-        if (contains(fetch.key)) return;  // gardée avant un rebuild, qui a fait oublier son hash
+        if (contains(fetch.key)) return;  // kept before a rebuild, which made its hash unknown
         storing_ = make_room(bytes.size());
         if (!storing_) return;
         write_file(file(fetch.key), {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
@@ -152,7 +152,7 @@ void FrameCache::store(const Fetch& fetch) {
         used_ += bytes.size();
     } catch (const std::exception& error) {
         storing_ = false;
-        spdlog::warn("trame non gardée en cache : {}", error.what());
+        spdlog::warn("frame not kept in the cache: {}", error.what());
     }
 }
 
@@ -176,7 +176,7 @@ FrameCache::Frame FrameCache::read(const Block& block, std::uint32_t index) {
     --fetch->waiters;
     if (!done) {
         if (!fetch->running && fetch->waiters == 0) fetches_.erase(key);
-        throw Error("Telegram ne répond pas : contenu absent du cache");
+        throw Error("Telegram does not answer: content missing from the cache");
     }
     if (fetch->error) std::rethrow_exception(fetch->error);
     return fetch->frame;
@@ -184,7 +184,7 @@ FrameCache::Frame FrameCache::read(const Block& block, std::uint32_t index) {
 
 void FrameCache::prefetch(const std::vector<std::pair<Block, std::uint32_t>>& frames, std::uint64_t reader) {
     const std::lock_guard lock(mutex_);
-    if (!storing_) return;  // sans place pour les garder, ces trames seraient téléchargées deux fois
+    if (!storing_) return;  // with no room to keep them, these frames would be downloaded twice
     for (const auto& [block, index] : frames) {
         const Key key{block->ref.uid, index};
         if (fetches_.contains(key) || contains(key)) continue;
@@ -206,7 +206,7 @@ std::uint64_t FrameCache::used() {
     return used_;
 }
 
-// Prochaines trames à télécharger en une requête : une seule si une application l'attend, sinon plusieurs à la suite.
+// Next frames to download in one request: a single one if an application is waiting for it, otherwise several in a row.
 FrameCache::Group FrameCache::next() {
     std::shared_ptr<Fetch> first;
     for (const auto& [key, fetch] : fetches_) {
@@ -256,7 +256,7 @@ void FrameCache::work() {
         for (std::size_t i = 0; i < group.size(); ++i) {
             auto& fetch = *group[i];
             if (error && group.size() > 1 && fetch.waiters > 0) {
-                // La faute vient peut-être d'une autre trame du groupe : celle-ci repart seule.
+                // The fault may come from another frame of the group: this one goes again alone.
                 fetch.running = false;
                 fetch.priority = Priority::interactive;
                 continue;
@@ -276,4 +276,4 @@ void FrameCache::work() {
     }
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

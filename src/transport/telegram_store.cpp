@@ -20,9 +20,10 @@
 namespace fs = std::filesystem;
 namespace td_api = td::td_api;
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
+// Part of the stored format: changing it would hide the files already uploaded.
 constexpr std::string_view caption_prefix = "tgfs1 ";
 
 std::string_view caption(const td_api::message& message) {
@@ -30,11 +31,11 @@ std::string_view caption(const td_api::message& message) {
     return static_cast<const td_api::messageDocument&>(*message.content_).caption_->text_;
 }
 
-// TDLib attend ou se reconnecte sans le dire à l'application : seul son journal explique une lecture lente. N'en garde
-// que la raison, sans les identifiants de clé, de requête ou de connexion qui l'entourent.
+// TDLib waits or reconnects without telling the application: only its log explains a slow read. Keeps nothing but the
+// reason, without the key, request or connection identifiers around it.
 void on_tdlib_log(int level, const char* text) {
     const std::string_view message = text;
-    if (level == 0) spdlog::critical("TDLib s'arrête : {}", message);
+    if (level == 0) spdlog::critical("TDLib stops: {}", message);
     const auto between = [&](std::string_view start, std::initializer_list<std::string_view> ends) {
         const auto begin = message.find(start);
         if (begin == std::string_view::npos) return std::string_view();
@@ -43,9 +44,9 @@ void on_tdlib_log(int level, const char* text) {
         return found;
     };
     if (const auto reason = between(" because of ", {" from "}); !reason.empty() && message.find("Delay: ") != std::string_view::npos)
-        spdlog::warn("Telegram fait attendre une requête {} s : {}", between("[timeout:", {"]"}), reason);
+        spdlog::warn("Telegram delays a request by {} s: {}", between("[timeout:", {"]"}), reason);
     if (const auto reason = between(" pending requests was closed: ", {" from auth key", ";", " Session:", "\n"}); !reason.empty())
-        spdlog::warn("connexion à Telegram rouverte : {}", reason);
+        spdlog::warn("connection to Telegram reopened: {}", reason);
 }
 
 }  // namespace
@@ -67,7 +68,7 @@ struct TelegramClient::Session {
         receiver.join();
     }
 
-    // TDLib fait échouer les requêtes en cours, ce qui libère les threads qui les attendent.
+    // TDLib fails the running requests, which frees the threads waiting for them.
     void close() {
         const Lock lock(mutex);
         if (closing) return;
@@ -76,7 +77,7 @@ struct TelegramClient::Session {
         changed.notify_all();
     }
 
-    // Seul thread à recevoir, comme TDLib l'exige.
+    // The only receiving thread, as TDLib requires.
     void receive() {
         Lock lock(mutex);
         while (!closed) {
@@ -85,7 +86,7 @@ struct TelegramClient::Session {
             auto response = manager.receive(10);
             lock.lock();
             if (!response.object) {
-                closed = last;  // dix secondes de silence après close : TDLib ne dira plus rien
+                closed = last;  // ten seconds of silence after close: TDLib will say nothing more
             } else if (response.request_id == 0) {
                 on_update(std::move(response.object));
             } else if (const auto answer = answers.find(response.request_id); answer != answers.end()) {
@@ -119,22 +120,22 @@ struct TelegramClient::Session {
                          td_api::connectionStateReady::ID;
                 break;
             case td_api::updateSpeedLimitNotification::ID:
-                spdlog::warn("Telegram ralentit en ce moment les transferts de ce compte gratuit");
+                spdlog::warn("Telegram is currently slowing down the transfers of this free account");
                 break;
             default:
                 break;
         }
     }
 
-    // Les méthodes qui prennent `lock` s'appellent avec le mutex pris.
+    // Methods taking `lock` are called with the mutex held.
 
     void wait(Lock& lock, auto ready) {
         changed.wait(lock, [&] { return closed || ready(); });
-        if (!ready()) throw Error("connexion à Telegram fermée");
+        if (!ready()) throw Error("connection to Telegram closed");
     }
 
     std::uint64_t post(Lock&, td_api::object_ptr<td_api::Function> function) {
-        if (closing || closed) throw Error("connexion à Telegram fermée");
+        if (closing || closed) throw Error("connection to Telegram closed");
         answers[++last_request] = nullptr;
         manager.send(client, last_request, std::move(function));
         return last_request;
@@ -146,16 +147,16 @@ struct TelegramClient::Session {
         return std::move(answers.extract(request).mapped());
     }
 
-    // FLOOD_WAIT : toutes les requêtes attendent le délai imposé, puis l'appelant réessaie. Les autres erreurs sont
-    // définitives, car TDLib a déjà réessayé lui-même après une coupure ou une référence de fichier expirée.
+    // FLOOD_WAIT: all requests wait for the imposed delay, then the caller tries again. Other errors are final, because
+    // TDLib has already tried again by itself after a cut or an expired file reference.
     void postpone_or_throw(Lock&, const td_api::error& error) {
         constexpr std::string_view prefix = "Too Many Requests: retry after ";
         int seconds = 0;
         if (error.code_ == 429 && error.message_.starts_with(prefix))
             std::from_chars(error.message_.data() + prefix.size(), error.message_.data() + error.message_.size(), seconds);
-        if (error.code_ == 401) throw Error("session Telegram révoquée ou compte fermé : relancez « tgfs login »");
-        if (seconds <= 0) throw Error(std::format("Telegram : {} ({})", error.message_, error.code_));
-        spdlog::warn("Telegram impose une attente de {} s", seconds);
+        if (error.code_ == 401) throw Error("Telegram session revoked or account closed: run \"tgdisk login\" again");
+        if (seconds <= 0) throw Error(std::format("Telegram: {} ({})", error.message_, error.code_));
+        spdlog::warn("Telegram imposes a wait of {} s", seconds);
         resume_at = std::max(resume_at, Clock::now() + std::chrono::seconds(seconds));
     }
 
@@ -166,7 +167,7 @@ struct TelegramClient::Session {
         }
     }
 
-    // `make` construit la requête : TDLib la consomme, et une attente imposée oblige à la renvoyer.
+    // `make` builds the request: TDLib consumes it, and an imposed wait means sending it again.
     template <class Result, class Make>
     td_api::object_ptr<Result> call(Make make) {
         Lock lock(mutex);
@@ -178,7 +179,7 @@ struct TelegramClient::Session {
         }
     }
 
-    // Envoie un document et attend que le serveur l'ait accepté. Renvoie l'identifiant définitif du message.
+    // Sends a document and waits for the server to accept it. Returns the final identifier of the message.
     MessageId send(std::int64_t chat, const fs::path& file, const std::string& text) {
         auto id = call<td_api::message>([&] {
                       return td_api::make_object<td_api::sendMessage>(
@@ -198,27 +199,27 @@ struct TelegramClient::Session {
             const auto& failed = static_cast<const td_api::updateMessageSendFailed&>(*update);
             postpone_or_throw(lock, *failed.error_);
             lock.unlock();
-            // Le message en échec a changé d'identifiant.
+            // The failed message has changed its identifier.
             const auto again = call<td_api::messages>([&] {
                 return td_api::make_object<td_api::resendMessages>(chat, std::vector<std::int64_t>{failed.message_->id_},
                                                                    nullptr, 0);
             });
-            if (again->messages_.empty() || !again->messages_.front()) throw Error("Telegram : envoi refusé");
+            if (again->messages_.empty() || !again->messages_.front()) throw Error("Telegram: upload refused");
             id = again->messages_.front()->id_;
         }
     }
 
-    // Un fichier que TDLib est en train de lire. Il n'y suit qu'une plage à la fois : en demander une autre abandonne la
-    // première, et TDLib coupe sa connexion quand il reçoit trop de données abandonnées. Les autres lectures de cette
-    // connexion attendent alors plus de 60 s. Une lecture commencée va donc toujours jusqu'au bout.
+    // A file TDLib is reading. It only follows one range of it at a time: asking for another one abandons the first, and
+    // TDLib drops its connection when it receives too much abandoned data. The other reads of that connection then wait
+    // for more than 60 s. A read that has started therefore always runs to its end.
     struct Transfer {
         int users = 0;
         bool busy = false;
-        std::multiset<std::int32_t> waiting;  // priorités des lectures qui attendent leur tour
+        std::multiset<std::int32_t> waiting;  // priorities of the reads waiting for their turn
         bool deleting = false;
     };
 
-    // Le dernier lecteur d'un fichier efface la copie que TDLib garde de tout ce qu'il télécharge.
+    // The last reader of a file deletes the copy TDLib keeps of everything it downloads.
     class Lease {
     public:
         Lease(Session& session, std::int32_t file) : session_(session), file_(file) {
@@ -236,7 +237,7 @@ struct TelegramClient::Session {
             try {
                 session_.call<td_api::ok>([&] { return td_api::make_object<td_api::deleteFile>(file_); });
             } catch (const Error& error) {
-                spdlog::debug("copie de TDLib non effacée : {}", error.what());
+                spdlog::debug("TDLib copy not deleted: {}", error.what());
             }
             const Lock lock(session_.mutex);
             session_.transfers.erase(file_);
@@ -250,7 +251,7 @@ struct TelegramClient::Session {
         std::int32_t file_;
     };
 
-    // Sur un même fichier, les lectures se suivent, la plus prioritaire d'abord.
+    // On a given file, reads follow one another, highest priority first.
     void fetch(std::int32_t file, std::int64_t offset, std::int64_t size, Priority priority) {
         const auto rank = static_cast<std::int32_t>(priority);
         Lock lock(mutex);
@@ -270,7 +271,7 @@ struct TelegramClient::Session {
         }
     }
 
-    // `size` nul : jusqu'à la fin du document.
+    // Zero `size`: up to the end of the document.
     Bytes download(std::int64_t chat, MessageId id, std::int64_t offset, std::int64_t size, Priority priority) {
         {
             Lock lock(mutex);
@@ -280,14 +281,14 @@ struct TelegramClient::Session {
         const auto start = Clock::now();
         const auto message = call<td_api::message>([&] { return td_api::make_object<td_api::getMessage>(chat, id); });
         const auto found = Clock::now();
-        if (caption(*message).empty()) throw Error(std::format("message {} : document introuvable", id));
+        if (caption(*message).empty()) throw Error(std::format("message {}: document not found", id));
         const auto file = static_cast<const td_api::messageDocument&>(*message->content_).document_->document_->id_;
         const Lease lease(*this, file);
         const auto leased = Clock::now();
         fetch(file, offset, size, priority);
         const auto seconds = [](auto from, auto to) { return std::chrono::duration<double>(to - from).count(); };
         if (const auto now = Clock::now(); seconds(start, now) > 3)
-            spdlog::warn("lecture lente : {:.1f} s pour {} Mio, priorité {} (message {:.1f}, effacement {:.1f}, téléchargement {:.1f})",
+            spdlog::warn("slow read: {:.1f} s for {} MiB, priority {} (message {:.1f}, deletion {:.1f}, download {:.1f})",
                          seconds(start, now), size >> 20, static_cast<std::int32_t>(priority), seconds(start, found),
                          seconds(found, leased), seconds(leased, now));
         const auto part = call<td_api::data>([&] { return td_api::make_object<td_api::readFilePart>(file, offset, size); });
@@ -295,7 +296,7 @@ struct TelegramClient::Session {
         return {data, data + part->data_.size()};
     }
 
-    // Parcourt un canal du message le plus récent au plus ancien, tant que `visit` renvoie vrai.
+    // Goes through a channel from the newest message to the oldest, as long as `visit` returns true.
     template <class Visit>
     void history(std::int64_t chat, Visit visit) {
         for (std::int64_t from = 0;;) {
@@ -312,7 +313,7 @@ struct TelegramClient::Session {
         }
     }
 
-    // TDLib ne connaît un canal qu'une fois sa liste de discussions chargée, et l'utilisateur a pu archiver les nôtres.
+    // TDLib only knows a channel once its chat list is loaded, and the user may have archived ours.
     std::vector<std::int64_t> chats() {
         const auto main = call<td_api::chats>(
             [] { return td_api::make_object<td_api::getChats>(td_api::make_object<td_api::chatListMain>(), 1000); });
@@ -324,9 +325,9 @@ struct TelegramClient::Session {
     }
 
     void login(const Ask& ask) {
-        // Une réponse refusée (code faux, numéro mal écrit) laisse l'état inchangé : la question est reposée.
+        // A refused answer (wrong code, mistyped number) leaves the state unchanged: the question is asked again.
         const auto answer = [&](std::string_view question, bool secret, auto make) {
-            if (!ask) throw Error("aucune session Telegram : lancez « tgfs login »");
+            if (!ask) throw Error("no Telegram session: run \"tgdisk login\"");
             const auto text = ask(question, secret);
             try {
                 call<td_api::ok>([&] { return make(text); });
@@ -341,35 +342,35 @@ struct TelegramClient::Session {
                 case td_api::authorizationStateReady::ID:
                     return;
                 case td_api::authorizationStateWaitPhoneNumber::ID:
-                    answer("Numéro de téléphone du compte dédié, au format +33…", false, [](const std::string& text) {
+                    answer("Phone number of the dedicated account, in the form +1...", false, [](const std::string& text) {
                         return td_api::make_object<td_api::setAuthenticationPhoneNumber>(text, nullptr);
                     });
                     break;
                 case td_api::authorizationStateWaitEmailAddress::ID:
-                    answer("Adresse e-mail de connexion", false, [](const std::string& text) {
+                    answer("Login e-mail address", false, [](const std::string& text) {
                         return td_api::make_object<td_api::setAuthenticationEmailAddress>(text);
                     });
                     break;
                 case td_api::authorizationStateWaitEmailCode::ID:
-                    answer("Code reçu par e-mail", false, [](const std::string& text) {
+                    answer("Code received by e-mail", false, [](const std::string& text) {
                         return td_api::make_object<td_api::checkAuthenticationEmailCode>(
                             td_api::make_object<td_api::emailAddressAuthenticationCode>(text));
                     });
                     break;
                 case td_api::authorizationStateWaitCode::ID:
-                    answer("Code reçu dans Telegram ou par SMS", false, [](const std::string& text) {
+                    answer("Code received in Telegram or by SMS", false, [](const std::string& text) {
                         return td_api::make_object<td_api::checkAuthenticationCode>(text);
                     });
                     break;
                 case td_api::authorizationStateWaitPassword::ID:
-                    answer("Mot de passe de validation en deux étapes", true, [](const std::string& text) {
+                    answer("Two-step verification password", true, [](const std::string& text) {
                         return td_api::make_object<td_api::checkAuthenticationPassword>(text);
                     });
                     break;
                 case td_api::authorizationStateWaitRegistration::ID:
-                    throw Error("ce numéro n'a pas de compte Telegram : créez-le d'abord dans une application officielle");
+                    throw Error("this number has no Telegram account: create it first in an official app");
                 default:
-                    throw Error("connexion à Telegram impossible : réessayez depuis une application officielle");
+                    throw Error("cannot log in to Telegram: try again from an official app");
             }
         }
     }
@@ -378,17 +379,17 @@ struct TelegramClient::Session {
     td::ClientManager manager;
     std::int32_t client = 0;
 
-    std::mutex mutex;  // protège tout ce qui suit
+    std::mutex mutex;  // guards everything below
     std::condition_variable changed;
     std::uint64_t last_request = 0;
     bool closing = false;
     bool closed = false;
-    bool ready = false;   // connect() a fini
-    std::string failure;  // pourquoi il a échoué
+    bool ready = false;   // connect() has finished
+    std::string failure;  // why it failed
     bool online = false;
     Clock::time_point resume_at{};
-    std::map<std::uint64_t, td_api::object_ptr<td_api::Object>> answers;  // nullptr tant que la réponse n'est pas là
-    std::map<std::int64_t, td_api::object_ptr<td_api::Object>> sent;  // résultats d'envoi, par identifiant temporaire
+    std::map<std::uint64_t, td_api::object_ptr<td_api::Object>> answers;  // nullptr until the answer is there
+    std::map<std::int64_t, td_api::object_ptr<td_api::Object>> sent;  // upload results, by temporary identifier
     std::map<std::int32_t, Transfer> transfers;
 
     std::thread receiver;
@@ -420,20 +421,20 @@ void TelegramClient::open(const Ask& ask) {
     std::ifstream(api_file) >> api_id >> api_hash;
     const bool known = !api_hash.empty();
     if (!known) {
-        if (!ask) throw Error("aucune session Telegram : lancez « tgfs login »");
-        const auto text = ask("api_id, à créer sur https://my.telegram.org", false);
+        if (!ask) throw Error("no Telegram session: run \"tgdisk login\"");
+        const auto text = ask("api_id, to be created on https://my.telegram.org", false);
         std::from_chars(text.data(), text.data() + text.size(), api_id);
-        if (api_id <= 0) throw Error("api_id doit être un nombre");
+        if (api_id <= 0) throw Error("api_id must be a number");
         api_hash = ask("api_hash", true);
     }
     fs::create_directories(folder_);
-    make_private(folder_);  // la session donne accès au compte
+    make_private(folder_);  // the session gives access to the account
     fs::create_directories(session_->cache);
 
-    // Sans base de messages, TDLib ne reprend pas dans notre dos un envoi interrompu.
+    // Without a message database, TDLib does not resume an interrupted upload behind our back.
     session_->call<td_api::ok>([&] {
         return td_api::make_object<td_api::setTdlibParameters>(false, utf8(folder_), utf8(session_->cache / "tdlib"), "",
-                                                               true, true, false, false, api_id, api_hash, "fr", "TgFS",
+                                                               true, true, false, false, api_id, api_hash, "en", "tgdisk",
                                                                "", "0.1");
     });
     session_->login(ask);
@@ -454,7 +455,7 @@ std::int64_t TelegramClient::find_or_create_channel(const std::string& title) {
     for (const auto id : session_->chats()) {
         const auto chat = session_->call<td_api::chat>([&] { return td_api::make_object<td_api::getChat>(id); });
         if (chat->title_ != title || chat->type_->get_id() != td_api::chatTypeSupergroup::ID) continue;
-        // Un tiers peut nous ajouter à un canal du même nom : ne jamais y envoyer nos fichiers.
+        // A third party can add us to a channel of the same name: never send our files there.
         const auto group = session_->call<td_api::supergroup>([&] {
             return td_api::make_object<td_api::getSupergroup>(
                 static_cast<const td_api::chatTypeSupergroup&>(*chat->type_).supergroup_id_);
@@ -464,7 +465,7 @@ std::int64_t TelegramClient::find_or_create_channel(const std::string& title) {
     return session_
         ->call<td_api::chat>([&] {
             return td_api::make_object<td_api::createNewSupergroupChat>(
-                title, false, true, "Géré par TgFS. Ne rien y publier ni supprimer à la main.", nullptr, 0, false);
+                title, false, true, "Managed by tgdisk. Do not post or delete anything here by hand.", nullptr, 0, false);
         })
         ->id_;
 }
@@ -553,4 +554,4 @@ Task<std::vector<std::string>> TelegramMetaLog::segments(std::size_t limit) {
     });
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

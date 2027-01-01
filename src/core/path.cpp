@@ -4,15 +4,15 @@
 #include <format>
 #include <regex>
 
-#include <icu.h>  // ICU fourni par Windows 10 1903 et suivants
+#include <icu.h>  // ICU shipped with Windows 10 1903 and later
 
 #include "core/types.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
 void check(UErrorCode status) {
-    if (U_FAILURE(status)) throw Error(std::format("nom invalide : {}", u_errorName(status)));
+    if (U_FAILURE(status)) throw Error(std::format("invalid name: {}", u_errorName(status)));
 }
 
 std::u16string to_utf16(std::string_view text) {
@@ -40,7 +40,7 @@ std::string to_utf8(std::u16string_view text) {
 std::u16string nfc(std::u16string_view text) {
     UErrorCode status = U_ZERO_ERROR;
     const auto* form = unorm2_getNFCInstance(&status);
-    std::u16string out(text.size() * 3, u'\0');  // croissance maximale de NFC en UTF-16
+    std::u16string out(text.size() * 3, u'\0');  // largest growth of NFC in UTF-16
     const auto length = unorm2_normalize(form, text.data(), static_cast<std::int32_t>(text.size()), out.data(),
                                          static_cast<std::int32_t>(out.size()), &status);
     check(status);
@@ -49,7 +49,7 @@ std::u16string nfc(std::u16string_view text) {
 }
 
 void check_name(std::string_view name) {
-    // Noms de périphériques, réservés même suivis d'une extension.
+    // Device names, reserved even when followed by an extension.
     static const std::regex device(R"((con|prn|aux|nul|(com|lpt)([1-9]|¹|²|³)) *(\..*)?)", std::regex::icase);
     const auto text = to_utf16(name);
     const auto forbidden = [](char16_t c) {
@@ -57,7 +57,7 @@ void check_name(std::string_view name) {
     };
     if (text.size() > 255 || text.back() == u'.' || text.back() == u' ' || std::ranges::any_of(text, forbidden) ||
         std::regex_match(name.begin(), name.end(), device))
-        throw Error(std::format("« {} » : nom refusé, Windows ne pourrait pas l'ouvrir", name));
+        throw Error(std::format("\"{}\": name refused, Windows could not open it", name));
 }
 
 }  // namespace
@@ -87,7 +87,7 @@ std::string name_key(std::string_view name) {
     for (std::int32_t i = 0; i < static_cast<std::int32_t>(text.size());) {
         UChar32 c = 0;
         U16_NEXT(text.data(), i, static_cast<std::int32_t>(text.size()), c);
-        // Pliage caractère par caractère, comme NTFS : « ß » et « ss » restent deux noms différents.
+        // Folded character by character, like NTFS: "ß" and "ss" remain two different names.
         c = u_foldCase(c, U_FOLD_CASE_DEFAULT);
         if (c > 0xFFFF) {
             key += U16_LEAD(c);
@@ -99,4 +99,4 @@ std::string name_key(std::string_view name) {
     return to_utf8(nfc(key));
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

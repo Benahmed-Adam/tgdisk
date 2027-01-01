@@ -12,43 +12,43 @@
 #include "index/index.hpp"
 #include "transport/block_store.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 
 struct CacheOptions {
-    std::filesystem::path folder;  // réservé au cache : tout autre fichier y est effacé
+    std::filesystem::path folder;  // reserved for the cache: any other file in it is deleted
     std::uint64_t max_bytes = 20ull << 30;
     std::uint64_t min_disk_free = 5ull << 30;
-    std::chrono::milliseconds timeout{30'000};  // attente maximale d'une trame absente
+    std::chrono::milliseconds timeout{30'000};  // longest wait for a missing frame
 };
 
-// Bloc d'un fichier ouvert. La table de hash de `ref` peut être vide : le cache la complète à la première lecture.
+// Block of an open file. The hash table of `ref` may be empty: the cache fills it on the first read.
 struct CachedBlock {
     BlockRef ref;
     Id file_id;
     std::uint32_t index;
-    bool small;  // fichier d'une seule trame, retiré du cache en dernier
+    bool small;  // single-frame file, evicted last
 };
 
-// Trames déjà lues, gardées sur le disque, et téléchargement des autres. Utilisable depuis plusieurs threads.
+// Frames already read, kept on the local drive, and download of the others. Usable from several threads.
 class FrameCache {
 public:
     using Block = std::shared_ptr<CachedBlock>;
     using Frame = std::shared_ptr<const Bytes>;
     using Learned = std::function<void(const BlockUid&, View hashes)>;
 
-    // `learned` reçoit les tables de hash que l'index ne connaissait pas, depuis un thread du cache.
+    // `learned` receives the hash tables the index did not know, from a cache thread.
     FrameCache(BlockStore& data, CacheOptions options, Learned learned);
-    // Ferme `data`, pour ne pas attendre un réseau absent. Plus aucune lecture ne doit être en cours.
+    // Closes `data`, so as not to wait for a missing network. No read may still be running.
     ~FrameCache();
     FrameCache(const FrameCache&) = delete;
     FrameCache& operator=(const FrameCache&) = delete;
 
-    // Lève Error si la trame reste introuvable, abîmée ou sans réponse.
+    // Throws Error if the frame stays missing, damaged or unanswered.
     Frame read(const Block& block, std::uint32_t index);
-    // Demande des trames en priorité basse pour le compte de `reader`, et rend la main aussitôt. Les donner ensemble
-    // permet de les télécharger par groupes.
+    // Requests frames at low priority on behalf of `reader`, and returns at once. Passing them together lets them be
+    // downloaded in groups.
     void prefetch(const std::vector<std::pair<Block, std::uint32_t>>& frames, std::uint64_t reader);
-    // Oublie les trames demandées d'avance par `reader` qui ne sont pas encore en route.
+    // Forgets the frames prefetched for `reader` that are not on their way yet.
     void cancel(std::uint64_t reader);
     std::uint64_t used();
 
@@ -87,20 +87,20 @@ private:
     const CacheOptions options_;
     const Learned learned_;
 
-    // shortcut: un seul verrou, tenu aussi pendant la lecture d'une trame sur le disque ; en séparer les fichiers si
-    // plusieurs lecteurs simultanés sont freinés par le cache plutôt que par le réseau.
+    // shortcut: a single lock, also held while a frame is read from the drive; move the files out of it if several
+    // simultaneous readers are slowed down by the cache rather than by the network.
     std::mutex mutex_;
     std::condition_variable work_;
     std::condition_variable done_;
     Database db_;
-    std::uint64_t used_ = 0;    // octets en cache
-    std::int64_t clock_ = 0;    // croît à chaque lecture, pour trouver la trame la moins récente
+    std::uint64_t used_ = 0;    // cached bytes
+    std::int64_t clock_ = 0;    // grows with each read, to find the least recent frame
     std::uint64_t order_ = 0;
-    bool storing_ = true;       // faux quand le disque est trop plein pour garder une trame
+    bool storing_ = true;       // false when the drive is too full to keep a frame
     bool stopping_ = false;
     int prefetching_ = 0;
-    std::map<Key, std::shared_ptr<Fetch>> fetches_;  // trames attendues ou en route
+    std::map<Key, std::shared_ptr<Fetch>> fetches_;  // frames awaited or on their way
     std::vector<std::thread> threads_;
 };
 
-}  // namespace tgfs
+}  // namespace tgdisk

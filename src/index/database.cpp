@@ -7,10 +7,10 @@
 
 #include "platform/platform.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
-[[noreturn]] void fail(sqlite3* db) { throw Error(std::format("SQLite : {}", sqlite3_errmsg(db))); }
+[[noreturn]] void fail(sqlite3* db) { throw Error(std::format("SQLite: {}", sqlite3_errmsg(db))); }
 
 }  // namespace
 
@@ -60,7 +60,7 @@ Bytes Statement::blob(int column) {
 Id Statement::id(int column) {
     const auto bytes = blob(column);
     Id id{};
-    if (bytes.size() != id.size()) throw Error("SQLite : identifiant de taille incorrecte");
+    if (bytes.size() != id.size()) throw Error("SQLite: identifier of the wrong size");
     std::ranges::copy(bytes, id.begin());
     return id;
 }
@@ -79,4 +79,4 @@ void Statement::check(int result) {
     if (result != SQLITE_OK) fail(db_);
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

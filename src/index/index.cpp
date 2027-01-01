@@ -9,7 +9,7 @@
 #include "index/schema.hpp"
 #include "platform/platform.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 
 Index::Index(const std::filesystem::path& file) : db_(open_database(file)) {
     execute("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
@@ -17,7 +17,7 @@ Index::Index(const std::filesystem::path& file) : db_(open_database(file)) {
     Statement version(db_.get(), "PRAGMA user_version");
     version.step();
     const auto known = static_cast<std::int64_t>(std::size(migrations));
-    if (version.integer(0) > known) throw Error("index écrit par une version plus récente de TgFS");
+    if (version.integer(0) > known) throw Error("index written by a newer version of tgdisk");
     for (auto next = version.integer(0); next < known; ++next)
         transaction([&] {
             execute(migrations[next]);
@@ -25,9 +25,9 @@ Index::Index(const std::filesystem::path& file) : db_(open_database(file)) {
         });
 }
 
-void Index::execute(const char* sql) { tgfs::execute(db_.get(), sql); }
+void Index::execute(const char* sql) { tgdisk::execute(db_.get(), sql); }
 
-// SQLite peut déjà avoir annulé la transaction de lui-même : l'échec est alors normal.
+// SQLite may already have rolled back on its own: failing is then normal.
 void Index::rollback() noexcept { sqlite3_exec(db_.get(), "ROLLBACK", nullptr, nullptr, nullptr); }
 
 std::optional<Index::Inode> Index::find(const TgPath& path) {
@@ -68,7 +68,7 @@ std::optional<Entry> Index::stat(const TgPath& path) {
 
 std::vector<Entry> Index::list(const TgPath& path) {
     const auto inode = find(path);
-    if (!inode) throw Error(std::format("{} : introuvable", path.str()));
+    if (!inode) throw Error(std::format("{}: not found", path.str()));
     return entries(inode->directory ? "parent" : "ino", inode->ino);
 }
 
@@ -106,7 +106,7 @@ std::uint64_t Index::total_size() {
 
 void Index::check() {
     Statement row(db_.get(), "PRAGMA quick_check");
-    if (!row.step() || row.text(0) != "ok") throw Error("index abîmé : lancez « tgfs rebuild »");
+    if (!row.step() || row.text(0) != "ok") throw Error("damaged index: run \"tgdisk rebuild\"");
 }
 
 Head Index::head() {
@@ -121,18 +121,18 @@ void Index::apply(std::string_view record, bool published) {
     const auto seq = fields.integer(0);
     const auto last = head();
     if (seq <= last.seq) {
-        if (seq_of(record) != seq) throw Error(std::format("journal : deux enregistrements n° {} différents", seq));
+        if (seq_of(record) != seq) throw Error(std::format("journal: two different records numbered {}", seq));
         return;
     }
     if (seq != last.seq + 1 || fields.text(1) != last.hash)
-        throw Error(std::format("journal : chaîne rompue après l'enregistrement n° {}", last.seq));
+        throw Error(std::format("journal: chain broken after record {}", last.seq));
 
     const auto path = TgPath::parse(fields.text(3));
-    if (path.names.empty()) throw Error(std::format("journal : enregistrement n° {} sans chemin", seq));
+    if (path.names.empty()) throw Error(std::format("journal: record {} has no path", seq));
     const auto& name = path.names.back();
     const TgPath folder{{path.names.begin(), path.names.end() - 1}};
     const auto parent = find(folder);
-    if (!parent || !parent->directory) throw Error(std::format("{} n'est pas un dossier", folder.str()));
+    if (!parent || !parent->directory) throw Error(std::format("{} is not a folder", folder.str()));
 
     const auto op = fields.text(2);
     if (op == "mkdir") {
@@ -149,7 +149,7 @@ void Index::apply(std::string_view record, bool published) {
             WHERE kind = 2 AND file_id = excluded.file_id)",
                   record, parent->ino, name, name_key(name))
             .step();
-        if (sqlite3_changes(db_.get()) != 1) throw Error(std::format("{} existe déjà", path.str()));
+        if (sqlite3_changes(db_.get()) != 1) throw Error(std::format("{} already exists", path.str()));
         Statement(db_.get(), "UPDATE generations SET state = 'OBSOLETE' WHERE file_id = unhex(?1->>'file_id')", record).step();
         Statement(db_.get(), R"(
             INSERT INTO generations (file_id, gen, size, state, created_ns)
@@ -168,7 +168,7 @@ void Index::apply(std::string_view record, bool published) {
                   record)
             .step();
     } else {
-        throw Error(std::format("journal : opération « {} » inconnue, mettez TgFS à jour", op));
+        throw Error(std::format("journal: unknown operation \"{}\", update tgdisk", op));
     }
     Statement(db_.get(), "INSERT INTO journal (seq, record, published) VALUES (?, CAST(? AS BLOB), ?)", seq, record, published)
         .step();
@@ -210,4 +210,4 @@ void Index::mark_published(std::int64_t seq) {
     });
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

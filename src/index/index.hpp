@@ -11,13 +11,13 @@
 #include "core/types.hpp"
 #include "index/database.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 
 struct BlockRef {
     BlockUid uid{};
     MessageId message_id = 0;
     std::uint64_t data_size = 0;
-    Bytes frame_hashes;  // vide après un rebuild, jusqu'à la première lecture du bloc
+    Bytes frame_hashes;  // empty after a rebuild, until the block is first read
 };
 
 struct File {
@@ -38,10 +38,10 @@ struct Entry {
 
 struct Head {
     std::int64_t seq = 0;
-    std::string hash;  // « prev » du prochain enregistrement
+    std::string hash;  // "prev" of the next record
 };
 
-// L'index ne change que par apply() : un rebuild rejoue donc exactement ce que les commandes ont fait.
+// The index only changes through apply(): a rebuild thus replays exactly what the commands did.
 class Index {
 public:
     explicit Index(const std::filesystem::path& file);
@@ -52,11 +52,11 @@ public:
     std::vector<Entry> list(const TgPath& path);
     std::optional<File> file(const TgPath& path);
     std::set<BlockUid> block_uids();
-    std::uint64_t total_size();  // somme des tailles de tous les fichiers
-    void check();                // lève Error si la base est abîmée
+    std::uint64_t total_size();  // sum of the sizes of all files
+    void check();                // throws Error if the database is damaged
 
     Head head();
-    // Applique un enregistrement du journal. Sans effet s'il l'est déjà ; lève Error si la chaîne est rompue.
+    // Applies a journal record. No effect if already applied; throws Error if the chain is broken.
     void apply(std::string_view record, bool published);
     void set_frame_hashes(const BlockUid& uid, View hashes);
 
@@ -91,4 +91,4 @@ private:
     Database db_;
 };
 
-}  // namespace tgfs
+}  // namespace tgdisk

@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-namespace tgfs {
+namespace tgdisk {
 
 using Bytes = std::vector<std::byte>;
 using View = std::span<const std::byte>;
@@ -26,4 +26,4 @@ Id random_id();
 std::string hex(View bytes);
 std::optional<Id> parse_id(std::string_view hex);
 
-}  // namespace tgfs
+}  // namespace tgdisk

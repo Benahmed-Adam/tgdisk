@@ -8,7 +8,7 @@
 
 namespace fs = std::filesystem;
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
 std::vector<std::string> lines(std::string_view segment) {
@@ -21,7 +21,7 @@ std::vector<std::string> lines(std::string_view segment) {
     return out;
 }
 
-// Les fichiers -wal et -shm suivent la base : SQLite appliquerait sinon l'ancien journal à la nouvelle.
+// The -wal and -shm files follow the database: otherwise SQLite would apply the old journal to the new one.
 void rename_database(const fs::path& from, const fs::path& to) {
     for (const auto* suffix : {"", "-wal", "-shm"}) {
         auto source = from, target = to;
@@ -39,7 +39,7 @@ void commit_file(Index& index, const TgPath& path, const File& file, std::int64_
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     const auto record = [&](std::string_view op, const TgPath& target, std::string_view fields) {
         const auto head = index.head();
-        // Rien à échapper : TgPath refuse guillemets, antislashs et caractères de contrôle.
+        // Nothing to escape: TgPath refuses quotes, backslashes and control characters.
         index.apply(std::format(R"({{"seq":{},"prev":"{}","writer":"{}","op":"{}","path":"{}","time_ns":{}{}}})",
                                 head.seq + 1, head.hash, hex(writer), op, target.str(), now, fields),
                     false);
@@ -64,10 +64,10 @@ void commit_file(Index& index, const TgPath& path, const File& file, std::int64_
 void sync(Index& index, MetaLog& meta) {
     const auto last = meta.segments(1).get();
     const auto records = last.empty() ? std::vector<std::string>() : lines(last.back());
-    // META peut contenir des enregistrements encore en attente ici, si la confirmation de leur envoi s'est perdue.
+    // META may hold records still pending here, if the confirmation of their upload was lost.
     const auto remote = records.empty() ? 0 : index.seq_of(records.back()).value_or(-1);
     if (remote < index.published_seq())
-        throw Error("l'index local ne correspond plus à META : lancez « tgfs rebuild »");
+        throw Error("the local index no longer matches META: run \"tgdisk rebuild\"");
     index.mark_published(remote);
 
     const auto pending = index.pending();
@@ -86,7 +86,7 @@ std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta) {
         for (const auto& segment : segments)
             for (auto& record : lines(segment)) records.push_back(std::move(record));
         const std::lock_guard lock(mutex);
-        // Remonter jusqu'à un enregistrement connu, pour que la suite s'enchaîne.
+        // Go back to a known record, so that what follows chains on to it.
         if (segments.size() == limit && !records.empty() && !index.seq_of(records.front())) continue;
         const auto before = index.head().seq;
         index.transaction([&] {
@@ -96,7 +96,7 @@ std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta) {
     }
 }
 
-// shortcut: relit tout META, sans checkpoint ; à ajouter avant que le journal atteigne quelques milliers de segments.
+// shortcut: reads all of META again, without checkpoints; add them before the journal reaches a few thousand segments.
 void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     if (fs::exists(index_file)) {
         try {
@@ -104,12 +104,12 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
             try {
                 sync(old, meta);
             } catch (const Error&) {
-                // Attendu : l'index est en retard sur META, c'est pour cela qu'on le reconstruit.
+                // Expected: the index lags behind META, which is why it is being rebuilt.
             }
             for (const auto& record : old.pending())
-                spdlog::warn("opération jamais publiée, à refaire : {}", record);
+                spdlog::warn("operation never published, to be done again: {}", record);
         } catch (const Error& error) {
-            spdlog::warn("ancien index illisible : {}", error.what());
+            spdlog::warn("unreadable old index: {}", error.what());
         }
     }
 
@@ -125,15 +125,15 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
                 for (const auto& record : lines(segment)) index.apply(record, true);
         });
         missing = index.block_uids();
-        spdlog::info("{} opérations rejouées", index.head().seq);
+        spdlog::info("{} operations replayed", index.head().seq);
     }
     rename_database(index_file, previous);
     rename_database(fresh, index_file);
 
     std::size_t orphans = 0;
     for (const auto& block : data.list().get()) orphans += 1 - missing.erase(block.uid);
-    for (const auto& uid : missing) spdlog::error("bloc {} absent de DATA : son fichier est incomplet", hex(uid));
-    if (orphans > 0) spdlog::warn("{} blocs de DATA n'appartiennent à aucun fichier", orphans);
+    for (const auto& uid : missing) spdlog::error("block {} missing from DATA: its file is incomplete", hex(uid));
+    if (orphans > 0) spdlog::warn("{} blocks of DATA belong to no file", orphans);
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

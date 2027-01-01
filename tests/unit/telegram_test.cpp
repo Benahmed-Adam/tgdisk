@@ -1,5 +1,5 @@
-// Le transport Telegram face à un TDLib simulé, qui reproduit les comportements lus dans les sources de la version 1.8.68.
-// Ce fichier définit td::ClientManager à la place de TDLib : rien ne sort de la machine.
+// The Telegram transport against a simulated TDLib, which reproduces the behaviours read in the sources of version 1.8.68.
+// This file defines td::ClientManager in place of TDLib: nothing leaves the machine.
 #include "transport/telegram_store.hpp"
 
 #include <spdlog/sinks/ostream_sink.h>
@@ -29,7 +29,7 @@
 
 namespace fs = std::filesystem;
 namespace td_api = td::td_api;
-using namespace tgfs;
+using namespace tgdisk;
 using Catch::Matchers::ContainsSubstring;
 using Catch::Matchers::MessageMatches;
 using td_api::make_object;
@@ -37,12 +37,12 @@ using Answer = td_api::object_ptr<td_api::Object>;
 
 namespace {
 
-constexpr std::int64_t server_id = 1 << 20;  // les identifiants définitifs sont des multiples de 2^20
+constexpr std::int64_t server_id = 1 << 20;  // final identifiers are multiples of 2^20
 
 struct Telegram {
     struct Message {
         std::int64_t id;
-        std::string caption;  // vide : message de service
+        std::string caption;  // empty: service message
         std::string content;
     };
     struct Channel {
@@ -58,7 +58,7 @@ struct Telegram {
         std::string caption;
     };
     struct Failure {
-        std::int32_t method;  // 0 : sendMessage est accepté, puis l'envoi échoue
+        std::int32_t method;  // 0: sendMessage is accepted, then the upload fails
         int code;
         std::string message;
     };
@@ -67,21 +67,21 @@ struct Telegram {
     ~Telegram() { current = nullptr; }
 
     static inline Telegram* current = nullptr;
-    static inline void (*log)(int, const char*) = nullptr;  // où TDLib écrit son journal
+    static inline void (*log)(int, const char*) = nullptr;  // where TDLib writes its log
     std::map<std::int64_t, Channel> channels;
-    std::deque<Failure> failures;  // à produire, dans l'ordre
-    std::string step = "ready";    // étape de la connexion
+    std::deque<Failure> failures;  // to be produced, in order
+    std::string step = "ready";    // login step
     struct Download {
         std::uint64_t request;
         std::size_t begin;
         std::size_t end;
         std::int32_t priority;
     };
-    std::map<std::int32_t, std::vector<Download>> downloaded;  // plages en cache, par fichier
-    bool slow = false;                                         // les lectures attendent finish_downloads()
-    std::map<std::int32_t, Download> downloading;              // une seule plage à la fois par fichier
-    bool interrupted = false;  // une lecture en a remplacé une autre : le vrai TDLib finit par couper sa connexion
-    std::vector<std::int32_t> priorities;                      // des lectures demandées, dans l'ordre
+    std::map<std::int32_t, std::vector<Download>> downloaded;  // cached ranges, by file
+    bool slow = false;                                         // reads wait for finish_downloads()
+    std::map<std::int32_t, Download> downloading;              // one range at a time per file
+    bool interrupted = false;  // a read replaced another one: the real TDLib ends up dropping its connection
+    std::vector<std::int32_t> priorities;                      // of the requested reads, in order
 
     void send(std::uint64_t request, td_api::Function& function) {
         const std::lock_guard lock(mutex);
@@ -99,7 +99,7 @@ struct Telegram {
         return response;
     }
 
-    // Attend que `count` lectures aient été demandées en tout.
+    // Waits until `count` reads have been requested in total.
     void wait_downloads(std::size_t count) {
         std::unique_lock lock(mutex);
         REQUIRE(changed.wait_for(lock, std::chrono::seconds(10), [&] { return priorities.size() >= count; }));
@@ -193,7 +193,7 @@ private:
                 return error("Not Found");
             }
             case td_api::getChatHistory::ID: {
-                // TDLib peut renvoyer moins de messages que demandé, et inclut celui dont on part.
+                // TDLib may return fewer messages than requested, and includes the one it starts from.
                 const auto& request = static_cast<td_api::getChatHistory&>(function);
                 auto page = make_object<td_api::messages>();
                 const auto& messages = channels.at(request.chat_id_).messages;
@@ -240,7 +240,7 @@ private:
             }
             case td_api::deleteFile::ID:
                 if (downloading.contains(static_cast<td_api::deleteFile&>(function).file_id_))
-                    return error("fichier effacé pendant une lecture");
+                    return error("file deleted during a read");
                 downloaded.erase(static_cast<td_api::deleteFile&>(function).file_id_);
                 return check(true);
             case td_api::close::ID:
@@ -249,7 +249,7 @@ private:
                 responses.push_back({1, 0, make_object<td_api::updateAuthorizationState>(make_object<td_api::authorizationStateClosed>())});
                 return check(true);
             default:
-                return error("méthode absente du simulateur");
+                return error("method missing from the simulator");
         }
     }
 
@@ -269,7 +269,7 @@ private:
         return make_object<td_api::error>(failure.code, failure.message);
     }
 
-    // Un canal reste inconnu tant qu'aucune liste de discussions ne l'a fait connaître.
+    // A channel stays unknown until a chat list has made it known.
     Answer chat(std::int64_t id) {
         if (!loaded.contains(id)) return error("Chat not found");
         auto chat = make_object<td_api::chat>();
@@ -299,7 +299,7 @@ private:
         for (const auto& [id, channel] : channels)
             for (const auto& message : channel.messages)
                 if (message.id == file * server_id) return message.content;
-        throw std::logic_error("fichier inconnu du simulateur");
+        throw std::logic_error("file unknown to the simulator");
     }
 
     td_api::object_ptr<td_api::message> upload(Upload upload) {
@@ -310,13 +310,13 @@ private:
         return message;
     }
 
-    // Le fichier est lu pendant l'envoi, donc après la réponse à sendMessage.
+    // The file is read during the upload, hence after the answer to sendMessage.
     void finish_upload() {
         auto upload = uploads.front();
         uploads.pop_front();
         const auto old_id = upload.id;
         if (!failures.empty() && failures.front().method == 0) {
-            upload.id = ++last_id;  // le message en échec change d'identifiant
+            upload.id = ++last_id;  // the failed message changes its identifier
             failed[upload.id] = upload;
             auto message = make_object<td_api::message>();
             message->id_ = upload.id;
@@ -334,7 +334,7 @@ private:
     std::map<std::int64_t, Upload> failed;
 };
 
-// Client d'un compte dont la session est déjà enregistrée.
+// Client of an account whose session is already saved.
 std::shared_ptr<TelegramClient> connect(const Folder& folder) {
     fs::create_directories(folder.path / "session");
     write_file(folder.path / "session" / "api", "42 hash");
@@ -364,10 +364,10 @@ td_api::object_ptr<td_api::Object> ClientManager::execute(td_api::object_ptr<td_
 
 }  // namespace td
 
-TEST_CASE("Telegram : put, rebuild et get aboutissent malgré les attentes imposées") {
+TEST_CASE("Telegram: put, rebuild and get succeed despite the imposed waits") {
     const Folder folder;
     Telegram server;
-    server.channels = {{-1, {"TgFS DATA"}}, {-2, {"TgFS META"}}};
+    server.channels = {{-1, {"tgdisk DATA"}}, {-2, {"tgdisk META"}}};
     const auto client = connect(folder);
     TelegramStore data(client, -1);
     TelegramMetaLog meta(client, -2);
@@ -379,36 +379,36 @@ TEST_CASE("Telegram : put, rebuild et get aboutissent malgré les attentes impos
     const auto index_file = folder.path / "index.db";
     {
         Index index(index_file);
-        put_file(index, data, meta, folder.path / "source", TgPath::parse("/Été/a.bin"), {folder.path / "staging", 2, random_id()});
+        put_file(index, data, meta, folder.path / "source", TgPath::parse("/Café/a.bin"), {folder.path / "staging", 2, random_id()});
     }
     CHECK(server.failures.empty());
     CHECK(server.channels[-1].messages.size() == 2);
 
     rebuild(index_file, meta, data);
     Index index(index_file);
-    get_file(index, data, TgPath::parse("/Été/a.bin"), folder.path / "copie");
-    CHECK((read_file(folder.path / "copie") == content));
+    get_file(index, data, TgPath::parse("/Café/a.bin"), folder.path / "copy");
+    CHECK((read_file(folder.path / "copy") == content));
     CHECK(server.downloaded.empty());
 }
 
-TEST_CASE("Telegram : une erreur définitive est rapportée") {
+TEST_CASE("Telegram: a final error is reported") {
     const Folder folder;
     Telegram server;
-    server.channels = {{-1, {"TgFS DATA"}}};
+    server.channels = {{-1, {"tgdisk DATA"}}};
     const auto client = connect(folder);
     TelegramStore data(client, -1);
-    write_file(folder.path / "bloc", "contenu");
-    const auto put = [&] { data.put(random_id(), folder.path / "bloc").get(); };
+    write_file(folder.path / "block", "content");
+    const auto put = [&] { data.put(random_id(), folder.path / "block").get(); };
 
     server.failures = {{0, 400, "CHAT_WRITE_FORBIDDEN"}};
     CHECK_THROWS_MATCHES(put(), Error, MessageMatches(ContainsSubstring("CHAT_WRITE_FORBIDDEN")));
     server.failures = {{td_api::sendMessage::ID, 401, "Unauthorized"}};
-    CHECK_THROWS_MATCHES(put(), Error, MessageMatches(ContainsSubstring("tgfs login")));
+    CHECK_THROWS_MATCHES(put(), Error, MessageMatches(ContainsSubstring("tgdisk login")));
     CHECK(server.channels[-1].messages.empty());
     CHECK_THROWS_AS(data.read(server_id, 0, 1, Priority::interactive).get(), Error);
 }
 
-TEST_CASE("Telegram : list, find et remove parcourent tout le canal") {
+TEST_CASE("Telegram: list, find and remove go through the whole channel") {
     const Folder folder;
     Telegram server;
     auto& messages = server.channels[-1].messages;
@@ -418,7 +418,7 @@ TEST_CASE("Telegram : list, find et remove parcourent tout le canal") {
         uids.push_back(random_id());
         messages.push_back({(100 + i) * server_id, "tgfs1 " + hex(uids.back()), "x"});
     }
-    messages.push_back({200 * server_id, "photo de vacances", "x"});
+    messages.push_back({200 * server_id, "holiday photo", "x"});
 
     const auto client = connect(folder);
     TelegramStore data(client, -1);
@@ -430,10 +430,10 @@ TEST_CASE("Telegram : list, find et remove parcourent tout le canal") {
     CHECK(data.list().get().size() == 69);
 }
 
-TEST_CASE("Telegram : les segments de META reviennent dans l'ordre") {
+TEST_CASE("Telegram: the META segments come back in order") {
     const Folder folder;
     Telegram server;
-    server.channels = {{-2, {"TgFS META"}}};
+    server.channels = {{-2, {"tgdisk META"}}};
     TelegramMetaLog meta(connect(folder), -2);
     for (int i = 1; i <= 40; ++i) meta.append(std::format("{:012}-{:012}.jsonl", i, i), std::to_string(i)).get();
     const auto segments = meta.segments(1000).get();
@@ -445,17 +445,17 @@ TEST_CASE("Telegram : les segments de META reviennent dans l'ordre") {
 
 namespace {
 
-// Un canal dont le message n° 1 contient trois zones reconnaissables de 1000 octets.
+// A channel whose message 1 holds three recognizable areas of 1000 bytes.
 void fill(Telegram& server) {
     const auto content = std::string(1000, 'a') + std::string(1000, 'b') + std::string(1000, 'c');
-    server.channels[-1] = {"TgFS DATA", false, true, {{server_id, "tgfs1 x", content}}};
+    server.channels[-1] = {"tgdisk DATA", false, true, {{server_id, "tgfs1 x", content}}};
 }
 
 std::string text(const Bytes& bytes) { return {reinterpret_cast<const char*>(bytes.data()), bytes.size()}; }
 
 }  // namespace
 
-TEST_CASE("Telegram : une lecture urgente passe devant celles qui attendent, sans interrompre celle en cours") {
+TEST_CASE("Telegram: an urgent read goes ahead of those waiting, without interrupting the running one") {
     const Folder folder;
     Telegram server;
     fill(server);
@@ -469,7 +469,7 @@ TEST_CASE("Telegram : une lecture urgente passe devant celles qui attendent, san
     server.wait_downloads(1);
     auto behind = read(2000, Priority::prefetch);
     auto jump = read(1000, Priority::interactive);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // le temps que les deux attendent leur tour
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // time for both to be waiting for their turn
     for (std::size_t count = 2; count <= 3; ++count) {
         server.finish_downloads();
         server.wait_downloads(count);
@@ -483,7 +483,7 @@ TEST_CASE("Telegram : une lecture urgente passe devant celles qui attendent, san
     CHECK(server.downloaded.empty());
 }
 
-TEST_CASE("Telegram : fermer la session libère une lecture sans réponse") {
+TEST_CASE("Telegram: closing the session frees an unanswered read") {
     const Folder folder;
     Telegram server;
     fill(server);
@@ -496,7 +496,7 @@ TEST_CASE("Telegram : fermer la session libère une lecture sans réponse") {
     CHECK_THROWS_AS(data.read(server_id, 0, 10, Priority::interactive).get(), Error);
 }
 
-TEST_CASE("Telegram : une lecture demandée avant la connexion l'attend, ou rapporte son échec") {
+TEST_CASE("Telegram: a read requested before the connection waits for it, or reports its failure") {
     const Folder folder;
     Telegram server;
     fill(server);
@@ -504,25 +504,25 @@ TEST_CASE("Telegram : une lecture demandée avant la connexion l'attend, ou rapp
     fs::create_directories(folder.path / "session");
     TelegramStore data(client, -1);
     auto early = std::async(std::launch::async, [&] { return data.read(server_id, 0, 1000, Priority::interactive).get(); });
-    SECTION("connexion réussie") {
+    SECTION("successful connection") {
         CHECK(early.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
         write_file(folder.path / "session" / "api", "42 hash");
         client->connect();
         CHECK(text(early.get()) == std::string(1000, 'a'));
         CHECK(client->online());
     }
-    SECTION("aucune session") {
+    SECTION("no session") {
         CHECK_THROWS_AS(client->connect(), Error);
-        CHECK_THROWS_MATCHES(early.get(), Error, MessageMatches(ContainsSubstring("tgfs login")));
+        CHECK_THROWS_MATCHES(early.get(), Error, MessageMatches(ContainsSubstring("tgdisk login")));
     }
-    SECTION("arrêt avant la connexion") {
+    SECTION("stop before the connection") {
         client->close();
         CHECK_THROWS_AS(early.get(), Error);
         CHECK_THROWS_AS(client->connect(), Error);
     }
 }
 
-TEST_CASE("Telegram : le journal garde la raison d'une attente, sans identifiant") {
+TEST_CASE("Telegram: the log keeps the reason of a wait, without identifiers") {
     const Folder folder;
     Telegram server;
     const auto client = connect(folder);
@@ -535,15 +535,15 @@ TEST_CASE("Telegram : le journal garde la raison d'une attente, sans identifiant
                      "auth key 777 for [Query:[id:888]] for 61s after ping] name\n");
     Telegram::log(2, "[ 2][Session.cpp:669]\tSession connection with 0 pending requests was closed: [Error : 0 : Ping timeout of "
                      "12 seconds expired; last pong was received 777] name\n");
-    Telegram::log(1, "[ 1]\tautre chose 777\n");
+    Telegram::log(1, "[ 1]\tsomething else 777\n");
     spdlog::set_default_logger(previous);
-    CHECK_THAT(out.str(), ContainsSubstring("5 s : [Error : 420 : FLOOD_WAIT_5]"));
+    CHECK_THAT(out.str(), ContainsSubstring("5 s: [Error : 420 : FLOOD_WAIT_5]"));
     CHECK_THAT(out.str(), ContainsSubstring("No answer"));
     CHECK_THAT(out.str(), ContainsSubstring("Ping timeout of 12 seconds expired"));
     CHECK_THAT(out.str(), !ContainsSubstring("777") && !ContainsSubstring("888"));
 }
 
-TEST_CASE("Telegram : des lectures de plusieurs threads rendent les bons octets") {
+TEST_CASE("Telegram: reads from several threads return the right bytes") {
     const Folder folder;
     Telegram server;
     fill(server);
@@ -569,44 +569,44 @@ TEST_CASE("Telegram : des lectures de plusieurs threads rendent les bons octets"
     CHECK(server.downloaded.empty());
 }
 
-TEST_CASE("Telegram : init retrouve les canaux du compte, même archivés") {
+TEST_CASE("Telegram: init finds the channels of the account, even archived") {
     const Folder folder;
     Telegram server;
-    server.channels = {{-1, {"TgFS DATA", false, false}}, {-2, {"TgFS DATA", true}}};
+    server.channels = {{-1, {"tgdisk DATA", false, false}}, {-2, {"tgdisk DATA", true}}};
     const auto client = connect(folder);
-    CHECK(client->find_or_create_channel("TgFS DATA") == -2);
-    const auto meta = client->find_or_create_channel("TgFS META");
+    CHECK(client->find_or_create_channel("tgdisk DATA") == -2);
+    const auto meta = client->find_or_create_channel("tgdisk META");
     CHECK(server.channels.size() == 3);
-    CHECK(client->find_or_create_channel("TgFS META") == meta);
-    CHECK(client->channel_title(meta) == "TgFS META");
+    CHECK(client->find_or_create_channel("tgdisk META") == meta);
+    CHECK(client->channel_title(meta) == "tgdisk META");
     CHECK_THROWS_AS(client->channel_title(-99), Error);
 }
 
-TEST_CASE("Telegram : la connexion repose une question refusée et ne garde l'api_id qu'à la fin") {
+TEST_CASE("Telegram: login asks a refused question again and only keeps the api_id at the end") {
     const Folder folder;
     Telegram server;
     const auto session = folder.path / "session", cache = folder.path / "cache";
     std::deque<std::string> answers;
     std::vector<std::string> secrets;
     const auto ask = [&](std::string_view, bool secret) {
-        if (answers.empty()) throw Error("saisie interrompue");
+        if (answers.empty()) throw Error("input interrupted");
         const auto answer = answers.front();
         answers.pop_front();
         if (secret) secrets.push_back(answer);
         return answer;
     };
-    CHECK_THROWS_MATCHES(TelegramClient(session, cache).connect(), Error, MessageMatches(ContainsSubstring("tgfs login")));
+    CHECK_THROWS_MATCHES(TelegramClient(session, cache).connect(), Error, MessageMatches(ContainsSubstring("tgdisk login")));
 
     server.step = "phone";
     answers = {"42", "hash", "+33639980000"};
-    CHECK_THROWS_MATCHES(TelegramClient(session, cache).connect(ask), Error, MessageMatches(ContainsSubstring("interrompue")));
+    CHECK_THROWS_MATCHES(TelegramClient(session, cache).connect(ask), Error, MessageMatches(ContainsSubstring("interrupted")));
     CHECK_FALSE(fs::exists(session / "api"));
 
     server.step = "phone";
     secrets.clear();
-    answers = {"42", "hash", "+33639980000", "00000", "12345", "faux", "secret"};
+    answers = {"42", "hash", "+33639980000", "00000", "12345", "wrong", "secret"};
     CHECK_NOTHROW(TelegramClient(session, cache).connect(ask));
     CHECK(answers.empty());
-    CHECK(secrets == std::vector<std::string>{"hash", "faux", "secret"});
+    CHECK(secrets == std::vector<std::string>{"hash", "wrong", "secret"});
     CHECK_NOTHROW(TelegramClient(session, cache).connect());
 }

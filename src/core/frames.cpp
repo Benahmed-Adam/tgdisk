@@ -7,7 +7,7 @@
 
 #include "codec/block.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 
 bool frames_valid(View frames, View hashes) {
     for (; !frames.empty(); hashes = hashes.subspan(hash_size)) {
@@ -23,7 +23,7 @@ Bytes read_hashes(BlockStore& data, const BlockRef& block, const Id& file_id, st
     auto trailer = parse_trailer(data.read(block.message_id, block.data_size, size, priority).get());
     if (trailer.footer.file_id != file_id || trailer.footer.block_index != block_index ||
         trailer.footer.data_size != block.data_size)
-        throw Error(std::format("le bloc {} appartient à un autre fichier", hex(block.uid)));
+        throw Error(std::format("block {} belongs to another file", hex(block.uid)));
     return std::move(trailer.frame_hashes);
 }
 
@@ -34,9 +34,9 @@ Bytes read_frames(BlockStore& data, const BlockRef& block, std::uint32_t first, 
     for (int attempt = 0; attempt < 2; ++attempt) {
         auto bytes = data.read(block.message_id, offset, size, priority).get();
         if (bytes.size() == size && frames_valid(bytes, View(block.frame_hashes).subspan(first * hash_size))) return bytes;
-        spdlog::warn("bloc {} : trame corrompue, nouvel essai", hex(block.uid));
+        spdlog::warn("block {}: corrupted frame, trying again", hex(block.uid));
     }
-    throw Error(std::format("bloc {} : trame corrompue sur DATA", hex(block.uid)));
+    throw Error(std::format("block {}: corrupted frame on DATA", hex(block.uid)));
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

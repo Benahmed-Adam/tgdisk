@@ -21,7 +21,7 @@ jobs:
       - run: ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
       - run: choco install winfsp -y --no-progress
 
-      # TDLib est long à compiler : les dépendances sont gardées d'une exécution à l'autre, même si la suite échoue.
+      # TDLib takes long to compile: the dependencies are kept from one run to the next, even if what follows fails.
       - uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/vcpkg/archives

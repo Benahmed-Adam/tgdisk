@@ -10,18 +10,18 @@
 
 #include <aclapi.h>
 
-using namespace tgfs;
+using namespace tgdisk;
 
-TEST_CASE("configuration absente : valeurs par défaut") {
+TEST_CASE("missing configuration: default values") {
     const Folder folder;
-    const auto config = load_config(folder.path / "absent.toml");
+    const auto config = load_config(folder.path / "missing.toml");
     CHECK(config.data_dir == default_folders().data);
     CHECK(config.frames_per_block == 256);
     CHECK(config.data_chat_id == 0);
 }
 
-TEST_CASE("l'exemple fourni est valide") {
-    const auto config = load_config(TGFS_FIXTURES "/../../config/tgfs.example.toml");
+TEST_CASE("the provided example is valid") {
+    const auto config = load_config(TGDISK_FIXTURES "/../../config/tgdisk.example.toml");
     CHECK(config.frames_per_block == 256);
     CHECK(config.log_level == "info");
     CHECK(config.cache_max_bytes == 20ull << 30);
@@ -30,28 +30,28 @@ TEST_CASE("l'exemple fourni est valide") {
     CHECK(config.mount_point == utf8(default_folders().mount));
 }
 
-TEST_CASE("une configuration fausse est refusée") {
+TEST_CASE("a wrong configuration is refused") {
     const Folder folder;
     const auto file = folder.path / "config.toml";
     write_file(file, GENERATE("data_dir = 3", "[blocks]\nframes_per_block = 0", "[blocks]\nframes_per_block = 257",
                               "[blocks]\nframes_per_block = \"256\"", "[telegram]\ndata_chat_id = \"a\"",
-                              "[log]\nlevel = \"bavard\"", "pas du toml",
+                              "[log]\nlevel = \"chatty\"", "not toml at all",
                               "[cache]\nmax_bytes = \"20\"", "[cache]\nmax_bytes = \"-1GiB\"", "[cache]\nmax_bytes = \"63MiB\"",
                               "[cache]\nmax_bytes = \"99999999999GiB\"", "[cache]\nprefetch_frames = 257"));
     CHECK_THROWS_AS(load_config(file), Error);
 }
 
-TEST_CASE("init ajoute les canaux sans toucher au reste") {
+TEST_CASE("init adds the channels without touching the rest") {
     const Folder folder;
-    const auto file = folder.path / "nouveau" / "config.toml";
+    const auto file = folder.path / "new" / "config.toml";
     save_channels(file, -1001, -1002);
     CHECK(load_config(file).data_chat_id == -1001);
     CHECK(load_config(file).meta_chat_id == -1002);
 
-    write_file(file, "volume_label = \"Été\" # à garder\n[telegram]\n# vide\n[log]\nlevel = \"warn\"");
+    write_file(file, "volume_label = \"Café\" # to keep\n[telegram]\n# empty\n[log]\nlevel = \"warn\"");
     save_channels(file, -1003, -1004);
     CHECK(read_file(file) ==
-          "volume_label = \"Été\" # à garder\n[telegram]\ndata_chat_id = -1003\nmeta_chat_id = -1004\n# vide\n[log]\nlevel = \"warn\"");
+          "volume_label = \"Café\" # to keep\n[telegram]\ndata_chat_id = -1003\nmeta_chat_id = -1004\n# empty\n[log]\nlevel = \"warn\"");
 
     write_file(file, "[log]\nlevel = \"warn\"");
     save_channels(file, -1005, -1006);
@@ -59,9 +59,9 @@ TEST_CASE("init ajoute les canaux sans toucher au reste") {
     CHECK(load_config(file).log_level == "warn");
 }
 
-TEST_CASE("un second processus est refusé") {
+TEST_CASE("a second process is refused") {
     const Folder folder;
-    const auto file = folder.path / "tgfs.lock";
+    const auto file = folder.path / "tgdisk.lock";
     {
         const ProcessLock lock(file);
         CHECK_THROWS_AS(ProcessLock(file), Error);
@@ -69,16 +69,16 @@ TEST_CASE("un second processus est refusé") {
     CHECK_NOTHROW(ProcessLock(file));
 }
 
-TEST_CASE("un dossier privé n'est accessible qu'à l'utilisateur") {
+TEST_CASE("a private folder is only accessible to the user") {
     const Folder folder;
-    write_file(folder.path / "avant", "x");
+    write_file(folder.path / "before", "x");
     make_private(folder.path);
-    write_file(folder.path / "après", "x");
-    CHECK(read_file(folder.path / "avant") == "x");
+    write_file(folder.path / "after", "x");
+    CHECK(read_file(folder.path / "before") == "x");
     alignas(TOKEN_USER) std::byte user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD size = 0;
     REQUIRE(GetTokenInformation(GetCurrentProcessToken(), TokenUser, user, sizeof(user), &size));
-    for (const auto& file : {folder.path, folder.path / "avant", folder.path / "après"}) {
+    for (const auto& file : {folder.path, folder.path / "before", folder.path / "after"}) {
         PACL acl = nullptr;
         PSECURITY_DESCRIPTOR descriptor = nullptr;
         REQUIRE(GetNamedSecurityInfoW(file.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl,

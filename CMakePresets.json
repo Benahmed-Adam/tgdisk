@@ -16,8 +16,8 @@
         "CMAKE_CONFIGURATION_TYPES": "RelWithDebInfo",
         "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
         "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/triplets",
-        "VCPKG_TARGET_TRIPLET": "x64-windows-tgfs",
-        "VCPKG_HOST_TRIPLET": "x64-windows-tgfs"
+        "VCPKG_TARGET_TRIPLET": "x64-windows-tgdisk",
+        "VCPKG_HOST_TRIPLET": "x64-windows-tgdisk"
       }
     }
   ],

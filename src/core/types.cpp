@@ -4,7 +4,7 @@
 #include <format>
 #include <random>
 
-namespace tgfs {
+namespace tgdisk {
 
 Id random_id() {
     std::random_device random;
@@ -34,4 +34,4 @@ std::optional<Id> parse_id(std::string_view hex) {
     return id;
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

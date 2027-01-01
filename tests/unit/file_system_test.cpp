@@ -1,4 +1,4 @@
-// Le cœur du disque et son cache, sans pilote ni réseau.
+// The core of the disk and its cache, without driver or network.
 #include "core/file_system.hpp"
 
 #include <atomic>
@@ -13,7 +13,7 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// Retient les lectures demandées, et peut perdre le réseau.
+// Records the requested reads, and can lose the network.
 struct Network : LocalStore {
     struct Read {
         std::uint64_t offset;
@@ -29,7 +29,7 @@ struct Network : LocalStore {
             reads.push_back({offset, size, priority});
             changed.notify_all();
             changed.wait(lock, [&] { return closed || !offline; });
-            if (closed) throw Error("connexion fermée");
+            if (closed) throw Error("connection closed");
         }
         return LocalStore::read(id, offset, size, priority);
     }
@@ -59,7 +59,7 @@ struct Network : LocalStore {
     bool closed = false;
 };
 
-// Une session du disque : même index et même cache d'une ouverture à l'autre.
+// A session of the disk: same index and same cache from one opening to the next.
 struct Disk {
     Disk(Machine& machine, const Folder& channels, std::uint64_t max_bytes = 1ull << 30,
          std::chrono::milliseconds timeout = 30s)
@@ -76,7 +76,7 @@ struct Disk {
     std::string read(Handle handle, std::uint64_t offset, std::size_t size) {
         std::string out(size, '\0');
         const auto count = core.read(handle, offset, std::as_writable_bytes(std::span(out)));
-        if (!count) return "erreur";
+        if (!count) return "error";
         out.resize(*count);
         return out;
     }
@@ -101,14 +101,14 @@ bool eventually(Condition condition) {
 
 }  // namespace
 
-TEST_CASE("disque : des plages au hasard sont identiques au fichier source") {
+TEST_CASE("disk: random ranges are identical to the source file") {
     const Folder channels;
     Machine machine(channels);
     machine.frames_per_block = 3;
     const auto content = random_content(20 * frame + 12'345);
     machine.put(content, "/a.bin");
-    machine.rebuild();  // l'index ne connaît plus les hash
-    // Un cache assez grand, puis un cache qui déborde sans cesse.
+    machine.rebuild();  // the index no longer knows the hashes
+    // A cache that is large enough, then one that keeps overflowing.
     Disk disk(machine, channels, GENERATE(64, 4) * frame);
     disk.network.hook = [](std::string_view) { std::this_thread::sleep_for(1ms); };
     const auto shared = disk.open("/a.bin");
@@ -117,7 +117,7 @@ TEST_CASE("disque : des plages au hasard sont identiques au fichier source") {
     for (unsigned seed = 0; seed < 6; ++seed)
         threads.emplace_back([&, seed] {
             std::mt19937_64 random(seed);
-            // La moitié des threads partage un fichier ouvert, les autres ouvrent le leur.
+            // Half of the threads share an open file, the others open their own.
             const auto handle = seed % 2 ? shared : *disk.core.open(TgPath::parse("/a.bin"), OpenMode::read);
             std::size_t offset = 0;
             for (int i = 0; i < 60; ++i) {
@@ -132,38 +132,38 @@ TEST_CASE("disque : des plages au hasard sont identiques au fichier source") {
     CHECK(wrong == 0);
 }
 
-TEST_CASE("disque : arborescence, dates et erreurs") {
+TEST_CASE("disk: tree, dates and errors") {
     const Folder channels;
     Machine machine(channels);
-    machine.put("bonjour", "/Été/a.txt");
-    machine.put("", "/vide.txt");
+    machine.put("welcome", "/Café/a.txt");
+    machine.put("", "/empty.txt");
     Disk disk(machine, channels);
     const auto stat = [&](std::string_view path) { return disk.core.stat(TgPath::parse(path)); };
     const auto open = [&](std::string_view path, OpenMode mode) { return disk.core.open(TgPath::parse(path), mode); };
 
-    REQUIRE(stat("/été/A.TXT"));
-    CHECK(stat("/été/A.TXT")->name == "a.txt");
-    CHECK(stat("/été/A.TXT")->size == 7);
-    CHECK(stat("/vide.txt")->mtime_ns == mtime_ns(machine.folder.path / "source"));
+    REQUIRE(stat("/café/A.TXT"));
+    CHECK(stat("/café/A.TXT")->name == "a.txt");
+    CHECK(stat("/café/A.TXT")->size == 7);
+    CHECK(stat("/empty.txt")->mtime_ns == mtime_ns(machine.folder.path / "source"));
     CHECK(stat("/")->directory);
-    CHECK(stat("/absent").error() == Errc::not_found);
+    CHECK(stat("/missing").error() == Errc::not_found);
     CHECK(disk.core.list({})->size() == 2);
-    CHECK(disk.core.list(TgPath::parse("/absent")).error() == Errc::not_found);
-    CHECK(disk.core.list(TgPath::parse("/vide.txt")).error() == Errc::not_directory);
-    CHECK(open("/absent", OpenMode::read).error() == Errc::not_found);
-    CHECK(open("/Été", OpenMode::read).error() == Errc::is_directory);
-    CHECK(open("/vide.txt", OpenMode::write).error() == Errc::read_only);
+    CHECK(disk.core.list(TgPath::parse("/missing")).error() == Errc::not_found);
+    CHECK(disk.core.list(TgPath::parse("/empty.txt")).error() == Errc::not_directory);
+    CHECK(open("/missing", OpenMode::read).error() == Errc::not_found);
+    CHECK(open("/Café", OpenMode::read).error() == Errc::is_directory);
+    CHECK(open("/empty.txt", OpenMode::write).error() == Errc::read_only);
 
-    CHECK(disk.read(disk.open("/vide.txt"), 0, 10).empty());
-    const auto handle = disk.open("/Été/a.txt");
-    CHECK(disk.read(handle, 3, 100) == "jour");
+    CHECK(disk.read(disk.open("/empty.txt"), 0, 10).empty());
+    const auto handle = disk.open("/Café/a.txt");
+    CHECK(disk.read(handle, 3, 100) == "come");
     CHECK(disk.read(handle, 7, 100).empty());
     disk.core.close(handle);
     std::byte byte;
     CHECK(disk.core.read(handle, 0, {&byte, 1}).error() == Errc::bad_handle);
 }
 
-TEST_CASE("disque : une trame voulue par plusieurs lecteurs n'est téléchargée qu'une fois") {
+TEST_CASE("disk: a frame wanted by several readers is downloaded only once") {
     const Folder channels;
     Machine machine(channels);
     const auto content = random_content(frame);
@@ -180,7 +180,7 @@ TEST_CASE("disque : une trame voulue par plusieurs lecteurs n'est téléchargée
     CHECK(disk.network.reads.size() == 1);
 }
 
-TEST_CASE("disque : la lecture anticipée suit une lecture dans l'ordre et s'arrête à un saut") {
+TEST_CASE("disk: prefetching follows a sequential read and stops at a seek") {
     const Folder channels;
     Machine machine(channels);
     machine.frames_per_block = 200;
@@ -192,28 +192,28 @@ TEST_CASE("disque : la lecture anticipée suit une lecture dans l'ordre et s'arr
     read(0);
     read(1);
     CHECK(cached(machine) == 2);
-    read(2);  // 4 trames d'avance
+    read(2);  // 4 frames ahead
     REQUIRE(eventually([&] { return cached(machine) == 7; }));
-    read(3);  // puis 8, 16 et 32
+    read(3);  // then 8, 16 and 32
     REQUIRE(eventually([&] { return cached(machine) == 12; }));
     read(4);
     read(5);
     REQUIRE(eventually([&] { return cached(machine) == 38; }));
-    read(6);  // jamais plus de 32
+    read(6);  // never more than 32
     REQUIRE(eventually([&] { return cached(machine) == 39; }));
     std::this_thread::sleep_for(50ms);
     CHECK(cached(machine) == 39);
     CHECK(disk.network.count(Priority::interactive) == 3);
-    CHECK(disk.network.count(Priority::prefetch) <= 8);  // 36 trames, demandées par groupes
+    CHECK(disk.network.count(Priority::prefetch) <= 8);  // 36 frames, requested in groups
     CHECK(std::ranges::max(disk.network.reads, {}, &Network::Read::size).size == prefetch_group * frame);
 
-    // Un saut oublie ce qui n'est pas encore parti, et passe devant le reste.
+    // A seek forgets what has not left yet, and goes ahead of the rest.
     for (std::size_t i = 60; i < 65; ++i) read(i);
     REQUIRE(eventually([&] { return cached(machine) == 39 + 5 + 16; }));
     const auto before = disk.network.count(Priority::prefetch);
     disk.network.set(disk.network.offline, true);
-    read(65);  // 32 trames demandées, dont 16 nouvelles : deux groupes partent
-    read(66);  // et une de plus attend
+    read(65);  // 32 frames requested, 16 of them new: two groups leave
+    read(66);  // and one more waits
     REQUIRE(eventually([&] { return disk.network.count(Priority::prefetch) == before + 2; }));
     auto jump = std::async(std::launch::async, [&] { read(140); });
     REQUIRE(eventually([&] { return disk.network.last().offset == 140 * frame; }));
@@ -225,7 +225,7 @@ TEST_CASE("disque : la lecture anticipée suit une lecture dans l'ordre et s'arr
     CHECK(cached(machine) == 39 + 5 + 32 + 1);
 }
 
-TEST_CASE("disque : hors ligne, le cache reste lisible et le reste échoue après le délai") {
+TEST_CASE("disk: offline, the cache stays readable and the rest fails after the timeout") {
     const Folder channels;
     Machine machine(channels);
     const auto content = random_content(3 * frame);
@@ -239,17 +239,17 @@ TEST_CASE("disque : hors ligne, le cache reste lisible et le reste échoue aprè
     const auto handle = disk.open("/a.bin");
     CHECK((disk.read(handle, 0, frame) == content.substr(0, frame)));
     CHECK(disk.network.reads.empty());
-    CHECK(disk.read(handle, frame, 10) == "erreur");
+    CHECK(disk.read(handle, frame, 10) == "error");
     CHECK(disk.core.list({})->size() == 1);
-    SECTION("la trame arrive avec le réseau") {
+    SECTION("the frame arrives with the network") {
         disk.network.set(disk.network.offline, false);
         REQUIRE(eventually([&] { return cached(machine) == 2; }));
         CHECK((disk.read(handle, frame, frame) == content.substr(frame, frame)));
     }
-    SECTION("l'arrêt n'attend pas le réseau") {}
+    SECTION("stopping does not wait for the network") {}
 }
 
-TEST_CASE("disque : une trame abîmée sur DATA n'empêche pas de lire ses voisines") {
+TEST_CASE("disk: a frame damaged on DATA does not prevent reading its neighbours") {
     const Folder channels;
     Machine machine(channels);
     machine.frames_per_block = 20;
@@ -259,13 +259,13 @@ TEST_CASE("disque : une trame abîmée sur DATA n'empêche pas de lire ses voisi
     Disk disk(machine, channels);
     const auto handle = disk.open("/a.bin");
     for (std::size_t i = 0; i < 12; ++i) {
-        INFO("trame " << i);
+        INFO("frame " << i);
         const auto read = disk.read(handle, i * frame, frame);
-        CHECK((read == (i == 5 ? "erreur" : content.substr(i * frame, frame))));
+        CHECK((read == (i == 5 ? "error" : content.substr(i * frame, frame))));
     }
 }
 
-TEST_CASE("disque : un cache abîmé est réparé") {
+TEST_CASE("disk: a damaged cache is repaired") {
     const Folder channels;
     Machine machine(channels);
     const auto content = random_content(frame + 10);
@@ -282,35 +282,35 @@ TEST_CASE("disque : un cache abîmé est réparé") {
     fs::path first;
     for (const auto& entry : fs::directory_iterator(folder))
         if (utf8(entry.path().filename()).ends_with("-0.bin")) first = entry.path();
-    SECTION("octet modifié") {
+    SECTION("modified byte") {
         flip_byte(first, 100);
         check(1);
     }
-    SECTION("fichier tronqué") {
-        write_file(first, "court");
+    SECTION("truncated file") {
+        write_file(first, "short");
         check(1);
     }
-    SECTION("fichier disparu") {
+    SECTION("vanished file") {
         fs::remove(first);
         check(1);
     }
-    SECTION("fichier sans ligne") {
-        write_file(folder / "inconnu-3.bin", "x");
+    SECTION("file without a row") {
+        write_file(folder / "unknown-3.bin", "x");
         check(0);
     }
-    SECTION("base illisible") {
+    SECTION("unreadable database") {
         for (const auto* name : {"cache.db-wal", "cache.db-shm"}) fs::remove(folder / name);
         write_file(folder / "cache.db", std::string(5000, 'x'));
         check(2);
     }
-    SECTION("index reconstruit") {
+    SECTION("rebuilt index") {
         machine.rebuild();
-        check(2);  // le pied du bloc et la première trame, puis le cache reprend
+        check(2);  // the block footer and the first frame, then the cache takes over
     }
     check(0);
 }
 
-TEST_CASE("disque : le cache plein perd les trames les moins récentes, et les petits fichiers en dernier") {
+TEST_CASE("disk: a full cache loses the least recent frames, and small files last") {
     const Folder channels;
     Machine machine(channels);
     machine.put("note", "/note.txt");
@@ -323,12 +323,12 @@ TEST_CASE("disque : le cache plein perd les trames les moins récentes, et les p
         return disk.network.reads.size() != before;
     };
     disk.read(disk.open("/note.txt"), 0, 10);
-    // Des sauts, pour ne pas déclencher de lecture anticipée.
+    // Seeks, so as not to trigger prefetching.
     CHECK(read(1));
     CHECK(read(5));
     CHECK(read(9));
     CHECK_FALSE(read(1));
-    CHECK(read(13));  // chasse la 5
+    CHECK(read(13));  // evicts number 5
     CHECK_FALSE(read(1));
     CHECK_FALSE(read(9));
     CHECK(read(5));
@@ -338,7 +338,7 @@ TEST_CASE("disque : le cache plein perd les trames les moins récentes, et les p
     CHECK(disk.network.reads.size() == before);
 }
 
-TEST_CASE("disque : sans place sur le disque, tout reste lisible et rien n'est téléchargé deux fois") {
+TEST_CASE("disk: with no room on the drive, everything stays readable and nothing is downloaded twice") {
     const Folder channels;
     Machine machine(channels);
     machine.frames_per_block = 20;

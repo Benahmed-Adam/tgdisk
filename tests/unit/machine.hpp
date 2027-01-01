@@ -11,7 +11,7 @@
 #include "transport/local_store.hpp"
 
 namespace fs = std::filesystem;
-using namespace tgfs;
+using namespace tgdisk;
 
 inline constexpr std::size_t frame = frame_size;
 inline std::mt19937_64 generator(2026);
@@ -26,7 +26,7 @@ inline std::string random_content(std::size_t size) {
     return content;
 }
 
-// Une machine avec son propre index. Les canaux sont un dossier que plusieurs machines peuvent partager.
+// A machine with its own index. The channels are a folder several machines can share.
 struct Machine {
     explicit Machine(const Folder& channels) : data(channels.path / "data"), meta(channels.path / "meta") {}
 
@@ -38,16 +38,16 @@ struct Machine {
     }
 
     std::string get(std::string_view remote) {
-        const auto file = folder.path / "copie";
+        const auto file = folder.path / "copy";
         fs::remove(file);
         Index index(index_file);
         get_file(index, data, TgPath::parse(remote), file);
         return read_file(file);
     }
 
-    void rebuild() { tgfs::rebuild(index_file, meta, data); }
+    void rebuild() { tgdisk::rebuild(index_file, meta, data); }
 
-    // Chemins et tailles de toute l'arborescence.
+    // Paths and sizes of the whole tree.
     std::string tree(const TgPath& path = {}) {
         std::string out;
         for (const auto& entry : Index(index_file).list(path)) {

@@ -8,13 +8,13 @@
 #include "codec/block.hpp"
 #include "meta/journal.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
 constexpr int frames_before_prefetch = 3;
 constexpr std::uint32_t first_window = 4;
 
-// Aucune exception ne doit traverser le pilote du disque.
+// No exception may cross the disk driver.
 template <class Work>
 auto guard(Work work) -> decltype(work()) {
     try {
@@ -27,7 +27,7 @@ auto guard(Work work) -> decltype(work()) {
 
 }  // namespace
 
-// Trame qui contient un octet donné. `begin` et `end` sont comptés depuis le début du fichier.
+// Frame holding a given byte. `begin` and `end` are counted from the start of the file.
 struct FileSystemCore::Position {
     const FrameCache::Block* block;
     std::uint32_t frame;
@@ -39,14 +39,14 @@ struct FileSystemCore::OpenFile {
     Handle handle;
     std::uint64_t size = 0;
     std::vector<FrameCache::Block> blocks;
-    std::vector<std::uint64_t> ends;  // fin de chaque bloc dans le fichier
+    std::vector<std::uint64_t> ends;  // end of each block within the file
 
-    std::mutex mutex;  // protège ce qui suit
-    std::uint64_t begin = std::numeric_limits<std::uint64_t>::max();  // dernière trame lue
+    std::mutex mutex;  // guards what follows
+    std::uint64_t begin = std::numeric_limits<std::uint64_t>::max();  // last frame read
     std::uint64_t end = 0;
-    FrameCache::Frame frame;  // son contenu : une application lit souvent par petits morceaux
-    int run = 0;              // trames lues dans l'ordre
-    std::uint32_t window = 0;  // trames demandées d'avance
+    FrameCache::Frame frame;  // its contents: applications often read in small pieces
+    int run = 0;              // frames read in order
+    std::uint32_t window = 0;  // frames requested ahead
 
     Position locate(std::uint64_t offset) const {
         const auto i = static_cast<std::size_t>(std::ranges::upper_bound(ends, offset) - ends.begin());
@@ -94,7 +94,7 @@ Result<Handle> FileSystemCore::open(const TgPath& path, OpenMode mode) {
             if (mode == OpenMode::write) return Errc::read_only;
             content = index_.file(path);
         }
-        if (!content) throw Error(path.str() + " : version absente de l'index");
+        if (!content) throw Error(path.str() + ": version missing from the index");
         const auto file = std::make_shared<OpenFile>();
         for (auto& block : content->blocks) {
             file->size += block.data_size;
@@ -103,7 +103,7 @@ Result<Handle> FileSystemCore::open(const TgPath& path, OpenMode mode) {
                 CachedBlock{std::move(block), content->file_id, static_cast<std::uint32_t>(file->blocks.size()),
                             content->size <= FrameCodec::frame_payload}));
         }
-        if (file->size != content->size) throw Error(path.str() + " : taille incohérente");
+        if (file->size != content->size) throw Error(path.str() + ": inconsistent size");
         const std::lock_guard lock(files_mutex_);
         file->handle = ++last_handle_;
         files_.emplace(file->handle, file);
@@ -149,9 +149,9 @@ Result<std::uint64_t> FileSystemCore::stored() {
     });
 }
 
-std::int64_t FileSystemCore::catch_up(MetaLog& meta) { return tgfs::catch_up(index_, index_mutex_, meta); }
+std::int64_t FileSystemCore::catch_up(MetaLog& meta) { return tgdisk::catch_up(index_, index_mutex_, meta); }
 
-// Renvoie une trame, et demande les suivantes si la lecture est suivie.
+// Returns a frame, and requests the next ones if the read is sequential.
 FrameCache::Frame FileSystemCore::frame(OpenFile& file, const Position& position) {
     std::uint32_t ahead = 0;
     bool jumped = false;
@@ -187,4 +187,4 @@ FrameCache::Frame FileSystemCore::frame(OpenFile& file, const Position& position
     return content;
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

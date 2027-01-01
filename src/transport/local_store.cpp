@@ -9,7 +9,7 @@
 
 namespace fs = std::filesystem;
 
-namespace tgfs {
+namespace tgdisk {
 
 LocalStore::LocalStore(fs::path folder) : folder_(std::move(folder)) { fs::create_directories(folder_); }
 
@@ -34,7 +34,7 @@ std::vector<StoredBlock> LocalStore::scan() const {
 StoredBlock LocalStore::locate(MessageId id) const {
     for (const auto& block : scan())
         if (block.id == id) return block;
-    throw Error(std::format("message {} introuvable", id));
+    throw Error(std::format("message {} not found", id));
 }
 
 Task<MessageId> LocalStore::put(BlockUid uid, const fs::path& block) {
@@ -55,7 +55,7 @@ Task<Bytes> LocalStore::read(MessageId id, std::uint64_t offset, std::uint32_t s
         Bytes bytes(size);
         in.seekg(static_cast<std::streamoff>(offset));
         in.read(reinterpret_cast<char*>(bytes.data()), size);
-        if (!in) throw Error(std::format("message {} : lecture au-delà de la fin", id));
+        if (!in) throw Error(std::format("message {}: read past the end", id));
         return bytes;
     });
 }
@@ -103,4 +103,4 @@ Task<std::vector<std::string>> LocalMetaLog::segments(std::size_t limit) {
     });
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

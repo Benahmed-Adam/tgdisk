@@ -7,20 +7,20 @@
 #include "index/index.hpp"
 #include "transport/block_store.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 
-// Ajoute le fichier à l'arbre et au journal, avec les dossiers manquants, en une seule transaction.
+// Adds the file to the tree and the journal, with the missing folders, in a single transaction.
 void commit_file(Index& index, const TgPath& path, const File& file, std::int64_t mtime_ns, const Id& writer);
 
-// Publie sur META les enregistrements en attente. Lève Error si META a avancé sans cet index : publier par-dessus
-// créerait deux suites concurrentes du journal, et plus aucun rebuild ne serait possible.
+// Publishes the pending records to META. Throws Error if META has moved on without this index: publishing on top would
+// create two competing continuations of the journal, and no rebuild would be possible any more.
 void sync(Index& index, MetaLog& meta);
 
-// Applique à l'index ce que META a publié depuis, sans rien publier. Renvoie le nombre d'opérations ajoutées, et lève
-// Error si les deux ont divergé. `mutex` protège l'index et reste libre pendant les échanges avec META.
+// Applies to the index what META has published since, without publishing anything. Returns the number of operations added,
+// and throws Error if the two have diverged. `mutex` guards the index and stays free during exchanges with META.
 std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta);
 
-// Remplace l'index par celui que décrit META, et signale les blocs absents ou orphelins sur DATA.
+// Replaces the index with the one META describes, and reports the blocks missing or orphaned on DATA.
 void rebuild(const std::filesystem::path& index_file, MetaLog& meta, BlockStore& data);
 
-}  // namespace tgfs
+}  // namespace tgdisk

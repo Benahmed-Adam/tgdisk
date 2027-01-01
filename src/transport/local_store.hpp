@@ -4,9 +4,9 @@
 
 #include "transport/block_store.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 
-// Un fichier « <message>-<uid>.bin » par bloc, pour tester sans réseau.
+// One "<message>-<uid>.bin" file per block, to test without a network.
 class LocalStore : public BlockStore {
 public:
     explicit LocalStore(std::filesystem::path folder);
@@ -17,8 +17,8 @@ public:
     Task<void> remove(std::span<const MessageId> ids) override;
     Task<std::vector<StoredBlock>> list() override;
 
-    // Appelée avant chaque opération avec son nom, et avec « put:sent » une fois le bloc écrit. Un test y dort pour
-    // simuler une lenteur, ou y lève une exception pour une erreur ou une confirmation perdue.
+    // Called before each operation with its name, and with "put:sent" once the block is written. A test sleeps in it to
+    // simulate slowness, or throws from it for an error or a lost confirmation.
     std::function<void(std::string_view)> hook = [](std::string_view) {};
 
 private:
@@ -29,7 +29,7 @@ private:
     std::filesystem::path folder_;
 };
 
-// Un fichier par segment.
+// One file per segment.
 class LocalMetaLog : public MetaLog {
 public:
     explicit LocalMetaLog(std::filesystem::path folder);
@@ -41,4 +41,4 @@ private:
     std::filesystem::path folder_;
 };
 
-}  // namespace tgfs
+}  // namespace tgdisk

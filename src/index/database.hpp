@@ -10,14 +10,14 @@
 struct sqlite3;
 struct sqlite3_stmt;
 
-namespace tgfs {
+namespace tgdisk {
 
 struct CloseDatabase {
     void operator()(sqlite3* db) const;
 };
 using Database = std::unique_ptr<sqlite3, CloseDatabase>;
 
-// Ouvre ou crée une base SQLite en mode WAL.
+// Opens or creates an SQLite database in WAL mode.
 Database open_database(const std::filesystem::path& file);
 void execute(sqlite3* db, const char* sql);
 
@@ -29,7 +29,7 @@ public:
         (bind(++position, values), ...);
     }
 
-    // Vrai s'il y a une ligne à lire.
+    // True if there is a row to read.
     bool step();
     std::int64_t integer(int column);
     std::string text(int column);
@@ -52,4 +52,4 @@ private:
     std::unique_ptr<sqlite3_stmt, Finalize> statement_;
 };
 
-}  // namespace tgfs
+}  // namespace tgdisk

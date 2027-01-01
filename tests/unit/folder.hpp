@@ -4,9 +4,9 @@
 
 #include "core/types.hpp"
 
-// Dossier temporaire, effacé à la fin du test.
+// Temporary folder, deleted at the end of the test.
 struct Folder {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / ("tgfs-" + tgfs::hex(tgfs::random_id()));
+    std::filesystem::path path = std::filesystem::temp_directory_path() / ("tgdisk-" + tgdisk::hex(tgdisk::random_id()));
 
     Folder() { std::filesystem::create_directories(path); }
     ~Folder() {

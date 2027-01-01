@@ -13,7 +13,7 @@
 
 namespace fs = std::filesystem;
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
 using Socket = SOCKET;
@@ -25,11 +25,11 @@ void start_sockets() {
         WSADATA data;
         return WSAStartup(MAKEWORD(2, 2), &data);
     }();
-    if (result != 0) throw Error("sockets de Windows indisponibles");
+    if (result != 0) throw Error("Windows sockets are unavailable");
 }
 
 [[noreturn]] void fail(const fs::path& path) {
-    throw Error(std::format("socket {} : {}", utf8(path), std::system_category().message(last_error())));
+    throw Error(std::format("socket {}: {}", utf8(path), std::system_category().message(last_error())));
 }
 
 sockaddr_un address(const fs::path& path) {
@@ -37,7 +37,7 @@ sockaddr_un address(const fs::path& path) {
     out.sun_family = AF_UNIX;
     const auto text = utf8(path);
     if (text.size() >= sizeof(out.sun_path))
-        throw Error(std::format("chemin trop long pour une socket : {}, choisissez un data_dir plus court", text));
+        throw Error(std::format("path too long for a socket: {}, choose a shorter data_dir", text));
     std::ranges::copy(text, out.sun_path);
     return out;
 }
@@ -62,7 +62,7 @@ void limit_wait(Socket socket, int seconds) {
     ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&patience), sizeof(patience));
 }
 
-// Texte reçu avant `end`, ou nullopt si `end` n'arrive pas.
+// Text received before `end`, or nullopt if `end` does not come.
 std::optional<std::string> receive(Socket socket, char end) {
     std::string text;
     char buffer[512];
@@ -75,7 +75,7 @@ std::optional<std::string> receive(Socket socket, char end) {
     return std::nullopt;
 }
 
-// Envoie la réponse et ferme quand le client l'a lue : sous Windows, fermer aussitôt peut perdre la fin de l'échange.
+// Sends the answer and closes once the client has read it: on Windows, closing at once can lose the end of the exchange.
 void finish(Socket client, std::string reply) {
     send_all(client, reply += '\0');
     char nothing = 0;
@@ -109,7 +109,7 @@ void LocalServer::run(const std::function<std::optional<std::string>(const std::
     for (;;) {
         const auto client = ::accept(static_cast<Socket>(listener_), nullptr, nullptr);
         if (client == no_socket) fail(socket_);
-        limit_wait(client, 5);  // un client muet ne doit pas bloquer les suivants
+        limit_wait(client, 5);  // a silent client must not block the next ones
         const auto question = receive(client, '\n');
         if (!question) {
             close_socket(client);
@@ -135,8 +135,8 @@ std::optional<std::string> ask_server(const fs::path& socket, const std::string&
     send_all(client, question + '\n');
     auto reply = receive(client, '\0');
     close_socket(client);
-    if (!reply) throw Error("le démon tgfsd ne répond pas");
+    if (!reply) throw Error("the tgdiskd daemon does not answer");
     return reply;
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

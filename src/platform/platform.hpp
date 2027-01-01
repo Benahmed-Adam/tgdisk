@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace tgfs {
+namespace tgdisk {
 
 struct Folders {
     std::filesystem::path config;
@@ -18,7 +18,7 @@ struct Folders {
 
 Folders default_folders();
 
-// Un seul processus à la fois sur un dossier de données. Le système libère le verrou si le processus meurt.
+// One process at a time on a data folder. The system releases the lock if the process dies.
 class ProcessLock {
 public:
     explicit ProcessLock(const std::filesystem::path& file);
@@ -30,27 +30,27 @@ private:
     std::intptr_t handle_;
 };
 
-// Réserve un dossier, et ce qu'il contient, à l'utilisateur courant.
+// Reserves a folder, and what it contains, for the current user.
 void make_private(const std::filesystem::path& folder);
 
-// Vrai si le programme tourne en administrateur.
+// True if the program runs as administrator.
 bool is_elevated();
 
-// Dossier du programme en cours.
+// Folder of the running program.
 std::filesystem::path program_folder();
 
-// Lance un programme qui survivra à celui-ci, et attend que `ready` soit vrai. Renvoie faux s'il s'arrête avant.
+// Starts a program that will outlive this one, and waits for `ready` to be true. Returns false if it stops first.
 bool start_background(const std::filesystem::path& program, const std::vector<std::string>& arguments,
                       const std::filesystem::path& folder, const std::function<bool()>& ready);
 
-// Lit une ligne au clavier, sans l'afficher si `secret`.
+// Reads a line from the keyboard, without echo if `secret`.
 std::string read_line(bool secret);
 
 std::string utf8(const std::filesystem::path& path);
 std::int64_t mtime_ns(const std::filesystem::path& file);
 
 std::string read_file(const std::filesystem::path& file);
-// Passe par un fichier temporaire renommé : un arrêt brutal ne laisse jamais un fichier tronqué.
+// Goes through a renamed temporary file: a crash never leaves a truncated file.
 void write_file(const std::filesystem::path& file, std::string_view content);
 
-}  // namespace tgfs
+}  // namespace tgdisk

@@ -1,0 +1,35 @@
+# Copy as config.toml to %APPDATA%\tgdisk
+#
+# [meta], [gc] and [staging] are meant for writing and are not read yet, except min_disk_free, which already limits the cache.
+
+# mount_point, data_dir and cache_dir have default values
+# mount_point = "T:"
+volume_label = "tgdisk"
+
+[telegram]                                # filled in by "tgdisk init"
+# data_chat_id = -1001111111111
+# meta_chat_id = -1002222222222
+
+[blocks]
+frames_per_block = 256                    # applies to new files
+
+[cache]
+max_bytes       = "20GiB"
+prefetch_frames = 32
+
+[staging]
+max_bytes         = "50GiB"
+min_disk_free     = "5GiB"
+reserved_for_open = "1GiB"                # to save a file already open
+quiet_seconds     = 5                     # quiet time required before the upload
+
+[meta]
+flush_seconds         = 2
+flush_operations      = 100
+checkpoint_operations = 1000
+
+[gc]
+retention_days = 7
+
+[log]
+level = "info"

@@ -4,13 +4,14 @@
 
 #include <algorithm>
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
+// Part of the stored format, like the caption of the messages: changing it would make existing disks unreadable.
 constexpr std::array magic{std::byte{'T'}, std::byte{'G'}, std::byte{'F'}, std::byte{'B'}};
 constexpr std::uint16_t version = 1;
 constexpr std::uint8_t hash_blake3 = 1;
-constexpr std::size_t hashed_footer = 56;  // octets du pied couverts par footer_hash
+constexpr std::size_t hashed_footer = 56;  // footer bytes covered by footer_hash
 
 template <class T>
 void append(Bytes& out, T value) {
@@ -61,13 +62,13 @@ Bytes make_trailer(const BlockFooter& footer, View frame_hashes) {
 
 Trailer parse_trailer(View trailer) {
     if (trailer.size() < footer_size || !std::ranges::equal(trailer.last(4), magic))
-        throw Error("pied de bloc absent ou abîmé");
+        throw Error("block footer missing or damaged");
     const auto raw = trailer.last(footer_size);
     const auto table = trailer.first(trailer.size() - footer_size);
     if (read<std::uint32_t>(raw, 88) != footer_size || read<std::uint16_t>(raw, 48) != version)
-        throw Error("version de bloc inconnue ou pied abîmé");
+        throw Error("unknown block version or damaged footer");
     if (!std::ranges::equal(blake3({table, raw.first(hashed_footer)}), raw.subspan(hashed_footer, hash_size)))
-        throw Error("table de hash ou pied de bloc abîmé");
+        throw Error("damaged block hash table or footer");
 
     Trailer out;
     std::ranges::copy(raw.first(16), out.footer.file_id.begin());
@@ -78,12 +79,12 @@ Trailer parse_trailer(View trailer) {
     out.frame_hashes.assign(table.begin(), table.end());
     if (read<std::uint32_t>(raw, 32) != frame_size || read<std::uint8_t>(raw, 50) != FrameCodec::cipher ||
         read<std::uint8_t>(raw, 51) != hash_blake3)
-        throw Error("bloc écrit avec un chiffrement ou un hash non pris en charge");
+        throw Error("block written with an unsupported cipher or hash");
     if (out.footer.data_size > std::uint64_t{max_frames_per_block} * FrameCodec::frame_payload ||
         read<std::uint32_t>(raw, 36) != frame_count(out.footer.data_size) ||
         table.size() != frame_count(out.footer.data_size) * hash_size)
-        throw Error("pied de bloc incohérent");
+        throw Error("inconsistent block footer");
     return out;
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

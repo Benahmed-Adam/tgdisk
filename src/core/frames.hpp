@@ -3,19 +3,19 @@
 #include "index/index.hpp"
 #include "transport/block_store.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 
-// Trames par requête de lecture anticipée. Assez pour le débit, assez peu pour qu'une application qui attend une trame
-// déjà en route ne patiente pas plus de 2 secondes.
+// Frames per prefetch request. Enough for throughput, few enough for an application waiting for a frame already on its
+// way not to wait more than 2 seconds.
 inline constexpr std::uint32_t prefetch_group = 8;
 
-// Vrai si `frames`, une ou plusieurs trames à la suite, a les hash attendus.
+// True if `frames`, one or more consecutive frames, has the expected hashes.
 bool frames_valid(View frames, View hashes);
 
-// Table de hash du bloc n° `block_index` d'un fichier, lue dans son pied : après un rebuild, l'index ne la connaît plus.
+// Hash table of block `block_index` of a file, read from its footer: after a rebuild, the index no longer knows it.
 Bytes read_hashes(BlockStore& data, const BlockRef& block, const Id& file_id, std::uint32_t block_index, Priority priority);
 
-// Lit et vérifie `count` trames à partir de `first`, ou moins à la fin du bloc.
+// Reads and checks `count` frames from `first`, or fewer at the end of the block.
 Bytes read_frames(BlockStore& data, const BlockRef& block, std::uint32_t first, std::uint32_t count, Priority priority);
 
-}  // namespace tgfs
+}  // namespace tgdisk

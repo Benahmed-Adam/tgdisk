@@ -1,10 +1,10 @@
-// winfsp.h d'abord : il règle l'inclusion de windows.h et de ntstatus.h. WIN32_LEAN_AND_MEAN lui retire ce type.
+// winfsp.h first: it sets up the inclusion of windows.h and ntstatus.h. WIN32_LEAN_AND_MEAN takes this type away from it.
 typedef long* PNTSTATUS;
 #include <winfsp/winfsp.h>
 
 #include <sddl.h>
 #include <shlobj.h>
-#undef small  // macro de Windows
+#undef small  // Windows macro
 
 #include <algorithm>
 #include <format>
@@ -12,18 +12,18 @@ typedef long* PNTSTATUS;
 #include "platform/platform.hpp"
 #include "vfs/mount.hpp"
 
-namespace tgfs {
+namespace tgdisk {
 namespace {
 
 constexpr UINT16 allocation_unit = 4096;
-// Un thread par lecture en attente : sans réseau, elles durent 30 s et ne doivent pas bloquer les dossiers.
+// One thread per waiting read: without a network, they last 30 s and must not block the folders.
 constexpr ULONG threads = 32;
 
 struct Node {
     TgPath path;
     Entry entry;
-    Handle handle = 0;         // fichiers
-    PVOID listing = nullptr;  // dossiers
+    Handle handle = 0;         // files
+    PVOID listing = nullptr;  // folders
 };
 
 std::string message(NTSTATUS status) {
@@ -48,7 +48,7 @@ TgPath to_path(PCWSTR name) {
     return TgPath::parse(text);
 }
 
-// Dixièmes de microseconde depuis 1601.
+// Tenths of a microsecond since 1601.
 UINT64 to_filetime(std::int64_t ns) { return static_cast<UINT64>(ns / 100 + 116'444'736'000'000'000); }
 
 void describe(const Entry& entry, FSP_FSCTL_FILE_INFO& info) {
@@ -62,7 +62,7 @@ void describe(const Entry& entry, FSP_FSCTL_FILE_INFO& info) {
 }
 
 [[noreturn]] void already_used(const std::string& point) {
-    throw Error(std::format("{} est déjà utilisé : changez mount_point dans la configuration", point));
+    throw Error(std::format("{} is already in use: change mount_point in the configuration", point));
 }
 
 class WinFspMount : public Mount {
@@ -71,8 +71,8 @@ public:
         : core_(core), label_(std::filesystem::path(label).wstring()) {
         label_.resize(std::min(label_.size(), std::size(FSP_FSCTL_VOLUME_INFO{}.VolumeLabel)));
         if (!NT_SUCCESS(FspLoad(nullptr)))
-            throw Error("WinFsp n'est pas installé : https://github.com/winfsp/winfsp/releases/latest");
-        // Windows répond « accès refusé » pour la lettre d'un vrai disque : autant dire pourquoi.
+            throw Error("WinFsp is not installed: https://github.com/winfsp/winfsp/releases/latest");
+        // Windows answers "access denied" for the letter of a real drive: better to say why.
         const auto letter = point.size() == 2 && point[1] == ':' ? (point[0] | 0x20) - 'a' : -1;
         if (letter >= 0 && letter < 26 && (GetLogicalDrives() >> letter & 1) != 0) already_used(point);
         build_security();
@@ -89,19 +89,19 @@ public:
         params.PostCleanupWhenModifiedOnly = 1;
         params.FlushAndPurgeOnCleanup = 1;
         params.UmFileContextIsUserContext2 = 1;
-        wcscpy_s(params.FileSystemName, L"TgFS");
+        wcscpy_s(params.FileSystemName, L"tgdisk");
 
         static const auto operations = [] {
             FSP_FILE_SYSTEM_INTERFACE table{};
             table.GetVolumeInfo = get_volume_info;
             table.GetSecurityByName = get_security_by_name;
-            // WinFsp n'ouvre rien si ces deux-là manquent, même sur un volume en lecture seule.
+            // WinFsp opens nothing if these two are missing, even on a read-only volume.
             table.Create = [](FSP_FILE_SYSTEM*, PWSTR, UINT32, UINT32, UINT32, PSECURITY_DESCRIPTOR, UINT64, PVOID*,
                               FSP_FSCTL_FILE_INFO*) -> NTSTATUS { return STATUS_MEDIA_WRITE_PROTECTED; };
             table.Overwrite = [](FSP_FILE_SYSTEM*, PVOID, UINT32, BOOLEAN, UINT64, FSP_FSCTL_FILE_INFO*) -> NTSTATUS {
                 return STATUS_MEDIA_WRITE_PROTECTED;
             };
-            // Sans elle, Windows annonce un changement de droits réussi.
+            // Without it, Windows reports a successful permission change.
             table.SetSecurity = [](FSP_FILE_SYSTEM*, PVOID, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR) -> NTSTATUS {
                 return STATUS_MEDIA_WRITE_PROTECTED;
             };
@@ -114,7 +114,7 @@ public:
             return table;
         }();
         check(FspFileSystemCreate(const_cast<PWSTR>(L"" FSP_FSCTL_DISK_DEVICE_NAME), &params, &operations, &disk_),
-              "création du disque impossible");
+              "cannot create the disk");
         disk_->UserContext = this;
         auto target = std::filesystem::path(point).make_preferred().wstring();
         const auto status = FspFileSystemSetMountPoint(disk_, target.data());
@@ -122,9 +122,9 @@ public:
             release();
             already_used(point);
         }
-        check(status, std::format("montage impossible sur {}", point));
-        check(FspFileSystemStartDispatcher(disk_, threads), "démarrage du disque impossible");
-        // Après un démontage récent, l'explorateur peut manquer l'annonce de WinFsp et ne pas afficher le disque.
+        check(status, std::format("cannot mount on {}", point));
+        check(FspFileSystemStartDispatcher(disk_, threads), "cannot start the disk");
+        // Shortly after an unmount, Explorer can miss WinFsp's announcement and not show the disk.
         if (letter >= 0) SHChangeNotify(SHCNE_DRIVEADD, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, (target + L'\\').c_str(), nullptr);
     }
 
@@ -142,10 +142,10 @@ private:
     void check(NTSTATUS status, const std::string& what) {
         if (NT_SUCCESS(status)) return;
         release();
-        throw Error(std::format("{} : {}", what, message(status)));
+        throw Error(std::format("{}: {}", what, message(status)));
     }
 
-    // Lecture pour l'utilisateur de la session, rien pour les autres.
+    // Read for the user of the session, nothing for the others.
     void build_security() {
         alignas(TOKEN_USER) std::byte user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
         DWORD size = 0;
@@ -158,12 +158,12 @@ private:
                                                                         &security_size_);
             LocalFree(sid);
         }
-        if (!done) throw Error(std::format("droits du disque : {}", std::system_category().message(GetLastError())));
+        if (!done) throw Error(std::format("disk permissions: {}", std::system_category().message(GetLastError())));
     }
 
     static WinFspMount& self(FSP_FILE_SYSTEM* disk) { return *static_cast<WinFspMount*>(disk->UserContext); }
 
-    // Aucune exception ne doit atteindre WinFsp, écrit en C. Seuls les noms peuvent en lever ici.
+    // No exception may reach WinFsp, written in C. Only names can throw here.
     template <class Work>
     static NTSTATUS guard(Work work) noexcept {
         try {
@@ -175,7 +175,7 @@ private:
         }
     }
 
-    // Windows distingue un fichier absent d'un dossier parent absent.
+    // Windows tells a missing file from a missing parent folder.
     NTSTATUS missing(TgPath path, Errc error) {
         if (error == Errc::not_found && !path.names.empty()) {
             path.names.pop_back();
@@ -198,7 +198,7 @@ private:
         const auto stored = self(disk).core_.stored();
         if (!stored) return to_status(stored.error());
         info->TotalSize = *stored;
-        info->FreeSize = 0;  // lecture seule : rien ne peut y être copié
+        info->FreeSize = 0;  // read-only: nothing can be copied to it
         info->VolumeLabelLength = static_cast<UINT16>(label.size() * sizeof(WCHAR));
         std::ranges::copy(label, info->VolumeLabel);
         return STATUS_SUCCESS;
@@ -303,4 +303,4 @@ std::unique_ptr<Mount> mount_disk(FileSystemCore& core, const std::string& point
     return std::make_unique<WinFspMount>(core, point, label);
 }
 
-}  // namespace tgfs
+}  // namespace tgdisk

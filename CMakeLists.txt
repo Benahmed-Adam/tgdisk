@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(tgfs VERSION 0.1.0 LANGUAGES CXX)
+project(tgdisk VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,8 +14,8 @@ find_package(Td CONFIG REQUIRED)
 find_package(tomlplusplus CONFIG REQUIRED)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
-# Tout sauf le transport Telegram : tgfs le lie à TDLib, et les tests à un TDLib simulé.
-add_library(tgfs_core STATIC
+# Everything but the Telegram transport: tgdisk links it to TDLib, and the tests to a simulated TDLib.
+add_library(tgdisk_core STATIC
   src/codec/block.cpp
   src/cache/frame_cache.cpp
   src/core/config.cpp
@@ -30,32 +30,32 @@ add_library(tgfs_core STATIC
   src/platform/local_socket.cpp
   src/platform/platform.cpp
   src/transport/local_store.cpp)
-target_include_directories(tgfs_core PUBLIC src)
-target_link_libraries(tgfs_core
+target_include_directories(tgdisk_core PUBLIC src)
+target_link_libraries(tgdisk_core
   PUBLIC spdlog::spdlog
   PRIVATE BLAKE3::blake3 tomlplusplus::tomlplusplus unofficial::sqlite3::sqlite3 icu ws2_32)
 
-add_executable(tgfs apps/tgfs/main.cpp src/transport/telegram_store.cpp)
-target_link_libraries(tgfs PRIVATE tgfs_core CLI11::CLI11 Td::TdStatic)
+add_executable(tgdisk apps/tgdisk/main.cpp src/transport/telegram_store.cpp)
+target_link_libraries(tgdisk PRIVATE tgdisk_core CLI11::CLI11 Td::TdStatic)
 
-# Démon et disque. Les fichiers pour développeurs de WinFsp se cochent dans son installateur.
+# Daemon and disk. The WinFsp developer files are an option of its installer.
 set(winfsp "$ENV{ProgramFiles\(x86\)}/WinFsp")
 find_path(WINFSP_INCLUDE winfsp/winfsp.h HINTS "${winfsp}/inc" REQUIRED)
 find_library(WINFSP_LIBRARY winfsp-x64 HINTS "${winfsp}/lib" REQUIRED)
-add_library(tgfs_vfs STATIC src/vfs/winfsp/mount.cpp)
-target_include_directories(tgfs_vfs SYSTEM PRIVATE "${WINFSP_INCLUDE}")
-target_link_libraries(tgfs_vfs PUBLIC tgfs_core "${WINFSP_LIBRARY}" delayimp)
-target_link_options(tgfs_vfs INTERFACE /DELAYLOAD:winfsp-x64.dll)  # cherchée dans le dossier de WinFsp, pas à côté de tgfsd
+add_library(tgdisk_vfs STATIC src/vfs/winfsp/mount.cpp)
+target_include_directories(tgdisk_vfs SYSTEM PRIVATE "${WINFSP_INCLUDE}")
+target_link_libraries(tgdisk_vfs PUBLIC tgdisk_core "${WINFSP_LIBRARY}" delayimp)
+target_link_options(tgdisk_vfs INTERFACE /DELAYLOAD:winfsp-x64.dll)  # looked up in WinFsp's folder, not next to tgdiskd
 
-add_executable(tgfsd apps/tgfsd/main.cpp src/transport/telegram_store.cpp)
-target_link_libraries(tgfsd PRIVATE tgfs_vfs CLI11::CLI11 Td::TdStatic)
-target_link_options(tgfsd PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)  # pas de fenêtre de console
+add_executable(tgdiskd apps/tgdiskd/main.cpp src/transport/telegram_store.cpp)
+target_link_libraries(tgdiskd PRIVATE tgdisk_vfs CLI11::CLI11 Td::TdStatic)
+target_link_options(tgdiskd PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)  # no console window
 
 enable_testing()
 add_subdirectory(tests)
 
-# Le manifeste passe arguments, chemins et variables d'environnement en UTF-8.
-target_sources(tgfs PRIVATE src/platform/utf8.manifest)
-target_sources(tgfsd PRIVATE src/platform/utf8.manifest)
-target_sources(tgfs_tests PRIVATE src/platform/utf8.manifest)
-target_sources(tgfs_vfs_tests PRIVATE src/platform/utf8.manifest)
+# The manifest switches arguments, paths and environment variables to UTF-8.
+target_sources(tgdisk PRIVATE src/platform/utf8.manifest)
+target_sources(tgdiskd PRIVATE src/platform/utf8.manifest)
+target_sources(tgdisk_tests PRIVATE src/platform/utf8.manifest)
+target_sources(tgdisk_vfs_tests PRIVATE src/platform/utf8.manifest)
