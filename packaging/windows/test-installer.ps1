@@ -4,6 +4,7 @@ if (-not $env:CI) { throw "this test installs and removes tgdisk: run it on a di
 $app   = "$env:LOCALAPPDATA\Programs\tgdisk"
 $menu  = "$([Environment]::GetFolderPath('Programs'))\tgdisk"
 $local = "$env:LOCALAPPDATA\tgdisk"
+$startup = "$([Environment]::GetFolderPath('Startup'))\tgdisk.lnk"
 $setup = Get-Item "$PSScriptRoot\..\..\build\installer\tgdisk-*-setup.exe"
 function Get-UserPath { (Get-Item HKCU:\Environment).GetValue("Path", "", "DoNotExpandEnvironmentNames") }
 function Invoke-Silently($program, $arguments) {
@@ -21,6 +22,8 @@ function Uninstall($option) {
     for ($i = 0; (Test-Path $app) -and $i -lt 50; $i++) { Start-Sleep -Milliseconds 200 }  # it deletes itself after it ends
     Assert (-not (Test-Path $app)) "$app remains after uninstalling"
     Assert (-not (Test-Path $menu)) "$menu remains after uninstalling"
+    Assert (-not (Test-Path $startup)) "$startup remains after uninstalling"
+    Assert (-not (Get-Process tgdisk, tgdiskd, tgdiskw -ErrorAction SilentlyContinue)) "a program still runs after uninstalling"
     Assert ((Get-UserPath) -eq "C:\before;C:\after") "PATH after uninstalling: $(Get-UserPath)"
 }
 # The installer and the uninstaller must close the window, which would keep its program in use.
@@ -36,7 +39,8 @@ foreach ($pass in 1, 2) {  # the second one is an update
     Assert ((Get-UserPath) -eq "C:\before;C:\after;$app") "PATH after installation $pass`: $(Get-UserPath)"
 }
 Assert (Test-Path $driver) "WinFsp is missing"
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\tgdisk.lnk")
+foreach ($program in "tgdisk", "tgdiskd", "tgdiskw") { Assert (Test-Path "$app\$program.exe") "$program.exe is missing" }
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startup)
 Assert ($shortcut.TargetPath -eq "$app\tgdiskw.exe" -and $shortcut.Arguments -eq "--startup") "the icon does not start with Windows"
 Assert (Test-Path "$menu\tgdisk.lnk") "no shortcut to the window in the Start menu"
 Assert (Test-Path "$menu\Uninstall tgdisk.lnk") "no uninstaller in the Start menu"
