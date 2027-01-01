@@ -271,7 +271,8 @@ void update_details() {
     } else if (shown.config.disks.empty()) {
         text = "No disk yet. Log in to Telegram first, then create a disk.";
     } else {
-        text = shown.status ? "Telegram: " + shown.status->connection : "The disks are not mounted.";
+        text = shown.status ? std::format("Telegram: {}. Cache: {}", shown.status->connection, shown.status->cache)
+                            : "The disks are not mounted.";
         for (const auto& disk : shown.config.disks) {
             if (shown.locked.contains(disk.name)) {
                 text += std::format("\n{}: its key is not on this computer. Choose \"Unlock\" and type its passphrase", disk.name);
@@ -300,6 +301,7 @@ void update_buttons() {
                                            {ID_DELETE, idle && disk},
                                            {ID_CLEAN, idle && disk},
                                            {ID_RESTORE, idle && disk},
+                                           {ID_TAKEOVER, idle && status && status->other_writer},
                                            {ID_LOGIN, idle},
                                            {ID_OPEN, idle && (locked || (status && status->mounted))},
                                            {ID_MOUNT, idle && !shown.config.disks.empty()}};
@@ -687,6 +689,13 @@ void clean(const DiskConfig& disk) {
     start(change_job(std::format("Cleaning \"{}\"", disk.name), {"gc", "--disk", disk.name}, "", Remount::as_before, true));
 }
 
+void take_over(const DiskConfig& disk) {
+    const auto text = "Another computer was the last to write to it. Before you go on, let that computer finish sending its files, and "
+                      "unmount its disks: two computers writing at the same time would damage the list of files." + unmount_notice();
+    if (!dialog(std::format("Write to \"{}\" from this computer?", disk.name), text, L"Take over", TD_WARNING_ICON)) return;
+    start(change_job(std::format("Taking over \"{}\"", disk.name), {"takeover", "--disk", disk.name}, "", Remount::as_before));
+}
+
 struct Choice {
     std::string disk;
     std::vector<DeletedFile> files;
@@ -821,6 +830,8 @@ void finished(const Done& done) {
                                                       : "This passphrase does not open the disk.";
     if (text.find("it needs its passphrase") != std::string::npos)
         text = "A disk with this name already exists, and it is encrypted: tick \"Encrypt its files\" and type its passphrase.";
+    if (text.find("run \"tgdisk takeover\"") != std::string::npos)
+        text = "Another computer was the last to write to this disk. If it has finished, mount the disks, then choose \"Take over\".";
     if (!done.outcome.done) {
         const auto title = done.job.title + " failed";
         if (IsWindowVisible(window)) dialog(title, text, nullptr, TD_ERROR_ICON);
@@ -851,6 +862,7 @@ void command(int id) {
         case ID_DELETE: return delete_disk(*disk);
         case ID_CLEAN: return clean(*disk);
         case ID_RESTORE: return restore_files(*disk);
+        case ID_TAKEOVER: return take_over(*disk);
     }
 }
 

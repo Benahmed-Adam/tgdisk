@@ -11,6 +11,7 @@ TEST_CASE("the window reads the status of the daemon") {
         "    waiting to be sent: 2 files (3.0 MB), 1 change\n"
         "    upload postponed: cut\n"
         "U:  Documents: 0 bytes used of 100 GB, read-only\n"
+        "    another computer was the last to write to this disk: if it has finished, run \"tgdisk takeover\" here\n"
         "V:  Other: not mounted, V: is already in use on this computer\n"
         "Not on this computer yet: Music. Run \"tgdisk unmount\", then \"tgdisk login\".\n"
         "Cache: 1.0 GB of 20.0 GB\n");
@@ -24,6 +25,10 @@ TEST_CASE("the window reads the status of the daemon") {
     CHECK(videos.problem == "upload postponed: cut");
     CHECK(status.disks.at("U:").read_only);
     CHECK(status.disks.at("U:").waiting.empty());
+    CHECK(status.disks.at("U:").other_writer);
+    CHECK(status.disks.at("U:").problem == "another computer was the last to write to this disk: if it has finished, choose \"Take over\"");
+    CHECK_FALSE(videos.other_writer);
+    CHECK(status.cache == "1.0 GB of 20.0 GB");
     CHECK_FALSE(status.disks.at("V:").mounted);
     CHECK(status.disks.at("V:").problem == "V: is already in use on this computer");
     CHECK(status.others == "Not on this computer yet: Music. Run \"tgdisk unmount\", then \"tgdisk login\".\n");

@@ -15,10 +15,12 @@ struct DiskStatus {
     std::string used;
     std::string waiting;  // what is not on Telegram yet
     std::string problem;
+    bool other_writer = false;  // read-only because another computer was the last to write
 };
 
 struct Status {
     std::string connection;
+    std::string cache;  // such as "1.0 GB of 20.0 GB"
     std::map<std::string, DiskStatus> disks;  // by letter, such as "T:"
     std::string others;                       // disks of the account missing on this computer
 };

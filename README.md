@@ -69,7 +69,8 @@ Without its passphrase, nobody can read the files of an encrypted disk, or their
 
 tgdisk stays next to the clock, often among the hidden icons, behind the `^` of the taskbar. Click its icon to open the window, or right-click it to open, mount or unmount the disks. The icon is gray while no disk is mounted, and it warns you when a disk has a problem.
 
-- The window creates, changes and deletes disks, brings back deleted files, and frees up the space they take. It shows what is not on Telegram yet.
+- The window creates, changes and deletes disks, brings back deleted files, and frees up the space they take. It shows what is not on Telegram yet, and the space taken by the cache.
+- "Take over" lets this computer write to a disk last used on another one. It is available while the disk is mounted read-only for this reason.
 - It runs the `tgdisk` command for you: use either one, or both.
 - Changing a disk unmounts them all for a moment. Close the files open on them first.
 - Closing the window leaves the icon. "Exit", in the menu of the icon, leaves the disks mounted.
