@@ -1,0 +1,775 @@
+// The icon next to the clock and its window. Every change goes through tgdisk.exe, which has the checks: nothing here talks to
+// Telegram or writes to a disk.
+#include <CLI/CLI.hpp>
+#include <algorithm>
+#include <array>
+#include <condition_variable>
+#include <format>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+#include <windows.h>
+
+#include <commctrl.h>
+#include <shellapi.h>
+
+#include "core/config.hpp"
+#include "index/index.hpp"
+#include "panel.hpp"
+#include "platform/local_socket.hpp"
+#include "platform/platform.hpp"
+#include "resource.h"
+
+namespace fs = std::filesystem;
+using namespace tgdisk;
+
+namespace {
+
+constexpr auto window_class = L"tgdiskw";
+constexpr UINT message_icon = WM_APP, message_snapshot = WM_APP + 1, message_done = WM_APP + 2, message_show = WM_APP + 3,
+               message_quit = WM_APP + 4, message_columns = WM_APP + 5;
+
+struct Usage {
+    std::string used;
+    std::size_t unsent = 0;
+};
+
+// Everything shown, read by the background thread.
+struct Snapshot {
+    std::string error;
+    Config config;
+    std::optional<Status> status;  // empty: nothing is mounted
+    std::map<std::string, Usage> usage;  // by name, while nothing is mounted
+};
+
+struct Job {
+    std::string title;
+    std::function<Outcome()> work;
+    bool show_output = false;
+};
+
+struct Done {
+    Job job;
+    Outcome outcome;
+};
+
+fs::path config_file;
+std::vector<std::string> options;  // --config and --local-store, given back to tgdisk.exe
+
+HWND window;
+Snapshot shown;
+std::vector<std::array<std::wstring, 5>> rows;
+std::map<std::string, std::string> notified;  // last problem shown for each letter
+std::string busy;                             // title of the job in progress
+bool quit_when_done = false;
+bool updating = false;  // the list is being filled: its selection means nothing
+
+std::mutex mutex;  // guards `next_job`
+std::condition_variable wake;
+std::optional<Job> next_job;
+
+std::wstring wide(const std::string& text) { return fs::path(text).wstring(); }
+HWND control(int id) { return GetDlgItem(window, id); }
+
+// ---- Commands
+
+std::wstring command_line(const std::vector<std::string>& arguments) {
+    // Names, sizes, letters and paths with forward slashes: nothing to escape.
+    auto line = std::format(L"\"{}\"", (program_folder() / "tgdisk.exe").wstring());
+    for (const auto& list : {options, arguments})
+        for (const auto& argument : list) line += std::format(L" \"{}\"", wide(argument));
+    return line;
+}
+
+// Runs tgdisk.exe without a window, and waits for its end.
+Outcome run_command(const std::vector<std::string>& arguments, const std::string& input) {
+    SECURITY_ATTRIBUTES inherited{sizeof(inherited), nullptr, TRUE};
+    HANDLE input_read, input_write, output_read, output_write;
+    if (!CreatePipe(&input_read, &input_write, &inherited, 0)) return {false, "no pipe"};
+    if (!CreatePipe(&output_read, &output_write, &inherited, 0)) {
+        CloseHandle(input_read);
+        CloseHandle(input_write);
+        return {false, "no pipe"};
+    }
+    SetHandleInformation(input_write, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(output_read, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = input_read;
+    startup.hStdOutput = startup.hStdError = output_write;
+    PROCESS_INFORMATION process{};
+    auto line = command_line(arguments);
+    const bool started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                                        &process);
+    CloseHandle(input_read);
+    CloseHandle(output_write);
+    Outcome outcome;
+    DWORD count = 0;
+    if (started) {
+        WriteFile(input_write, input.data(), static_cast<DWORD>(input.size()), &count, nullptr);
+        CloseHandle(input_write);
+        for (char buffer[4096]; ReadFile(output_read, buffer, sizeof(buffer), &count, nullptr) && count > 0;)
+            outcome.output.append(buffer, count);
+        WaitForSingleObject(process.hProcess, INFINITE);
+        DWORD code = 1;
+        GetExitCodeProcess(process.hProcess, &code);
+        outcome.done = code == 0;
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    } else {
+        CloseHandle(input_write);
+        outcome.output = "tgdisk.exe cannot be started. Install tgdisk again.";
+    }
+    CloseHandle(output_read);
+    std::erase(outcome.output, '\r');
+    return outcome;
+}
+
+// ---- Background thread
+
+Usage usage(const Config& config, const DiskConfig& disk) {
+    const auto file = config.data_dir / "disks" / fs::path(disk.name) / "index.db";
+    if (!fs::exists(file)) return {"?"};
+    Index index(file);
+    return {size_text(index.total_size()), index.staged().size()};
+}
+
+Snapshot take_snapshot(const Snapshot& before) {
+    Snapshot snapshot;
+    try {
+        snapshot.config = load_config(config_file);
+        if (const auto answer = ask_server(snapshot.config.data_dir / "run" / "tgdiskd.sock", "status")) {
+            snapshot.status = parse_status(*answer);
+            return snapshot;
+        }
+        // shortcut: read once while nothing is mounted, so as not to hold the index when a command of a terminal deletes it. What
+        // such a command changes shows at the next mount.
+        for (const auto& disk : snapshot.config.disks) {
+            const auto known = before.usage.find(disk.name);
+            snapshot.usage[disk.name] = known != before.usage.end() ? known->second : usage(snapshot.config, disk);
+        }
+    } catch (const std::exception& error) {
+        snapshot.error = error.what();
+    }
+    return snapshot;
+}
+
+template <class T>
+void post(UINT message, T value) {
+    auto* copy = new T(std::move(value));
+    if (!PostMessageW(window, message, 0, reinterpret_cast<LPARAM>(copy))) delete copy;
+}
+
+void work() {
+    Snapshot last;
+    for (;;) {
+        last = take_snapshot(last);
+        post(message_snapshot, last);
+        std::unique_lock lock(mutex);
+        if (!wake.wait_for(lock, std::chrono::seconds(3), [] { return next_job.has_value(); })) continue;
+        Job job = *std::exchange(next_job, {});
+        lock.unlock();
+        auto outcome = job.work();
+        last = take_snapshot({});
+        post(message_snapshot, last);
+        post(message_done, Done{std::move(job), std::move(outcome)});
+    }
+}
+
+// ---- Window
+
+void update_buttons();
+void update_details();
+
+void start(Job job) {
+    busy = job.title;
+    {
+        const std::lock_guard lock(mutex);
+        next_job = std::move(job);
+    }
+    wake.notify_one();
+    update_buttons();
+    update_details();
+}
+
+const DiskConfig* selected() {
+    const auto row = ListView_GetNextItem(control(ID_LIST), -1, LVNI_SELECTED);
+    return row >= 0 && row < static_cast<int>(shown.config.disks.size()) ? &shown.config.disks[row] : nullptr;
+}
+
+const DiskStatus* status_of(const DiskConfig& disk) {
+    if (!shown.status) return nullptr;
+    const auto found = shown.status->disks.find(disk.letter);
+    return found == shown.status->disks.end() ? nullptr : &found->second;
+}
+
+std::array<std::wstring, 5> row_of(const DiskConfig& disk) {
+    std::string used = "?", state = "Not mounted";
+    if (const auto* status = status_of(disk)) {
+        if (status->mounted) {
+            used = status->used;
+            state = status->read_only          ? "Read-only"
+                    : !status->waiting.empty() ? "Sending"
+                                               : "Mounted";
+            if (status->read_only && shown.status->connection == "connecting") state = "Connecting";
+        }
+    } else if (const auto found = shown.usage.find(disk.name); found != shown.usage.end()) {
+        used = found->second.used;
+        if (found->second.unsent > 0) state = "Files to send";
+    }
+    return {wide(disk.letter), wide(disk.name), wide(used), wide(size_text(disk.size)), wide(state)};
+}
+
+void update_list() {
+    const auto list = control(ID_LIST);
+    const auto& disks = shown.config.disks;
+    std::vector<std::array<std::wstring, 5>> fresh;
+    for (const auto& disk : disks) fresh.push_back(row_of(disk));
+    if (fresh == rows) return;
+    // The selection follows the disk, not its position.
+    const auto row = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+    const auto name = row >= 0 && row < static_cast<int>(rows.size()) ? rows[row][1] : L"";
+    rows = std::move(fresh);
+    updating = true;
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(list);
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+        LVITEMW item{};
+        item.mask = LVIF_TEXT;
+        item.iItem = i;
+        item.pszText = rows[i][0].data();
+        ListView_InsertItem(list, &item);
+        for (int column = 1; column < 5; ++column) ListView_SetItemText(list, i, column, rows[i][column].data());
+        if (rows[i][1] == name || (name.empty() && i == 0))
+            ListView_SetItemState(list, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    updating = false;
+}
+
+void update_details() {
+    std::string text;
+    if (!busy.empty()) {
+        text = busy + "...";
+    } else if (!shown.error.empty()) {
+        text = shown.error;
+    } else if (shown.config.disks.empty()) {
+        text = "No disk yet. Log in to Telegram first, then create a disk.";
+    } else {
+        text = shown.status ? "Telegram: " + shown.status->connection : "The disks are not mounted.";
+        for (const auto& disk : shown.config.disks) {
+            if (const auto* status = status_of(disk)) {
+                if (!status->waiting.empty()) text += std::format("\n{}: {} not on Telegram yet", disk.name, status->waiting);
+                if (!status->problem.empty()) text += std::format("\n{}: {}", disk.name, status->problem);
+            } else if (const auto found = shown.usage.find(disk.name); found != shown.usage.end() && found->second.unsent > 0) {
+                text += std::format("\n{}: {} file{} not on Telegram yet, sent once mounted", disk.name, found->second.unsent,
+                                    found->second.unsent == 1 ? "" : "s");
+            }
+        }
+        if (shown.status && !shown.status->others.empty()) text += '\n' + shown.status->others;
+    }
+    wchar_t now[2048];
+    GetDlgItemTextW(window, ID_DETAILS, now, static_cast<int>(std::size(now)));
+    if (const auto fresh = wide(text); fresh != now) SetDlgItemTextW(window, ID_DETAILS, fresh.c_str());
+}
+
+void update_buttons() {
+    const bool idle = busy.empty();
+    const auto* disk = selected();
+    const auto* status = disk ? status_of(*disk) : nullptr;
+    const std::pair<int, bool> states[] = {{ID_CREATE, idle && shown.error.empty()},
+                                           {ID_CHANGE, idle && disk},
+                                           {ID_DELETE, idle && disk},
+                                           {ID_CLEAN, idle && disk},
+                                           {ID_LOGIN, idle},
+                                           {ID_OPEN, idle && status && status->mounted},
+                                           {ID_MOUNT, idle && !shown.config.disks.empty()}};
+    const auto focus = GetFocus();
+    for (const auto& [id, enabled] : states) EnableWindow(control(id), enabled);
+    // A disabled button that keeps the focus would leave the keyboard without effect.
+    if (focus && !IsWindowEnabled(focus) && IsChild(window, focus)) SetFocus(control(ID_LIST));
+    SetDlgItemTextW(window, ID_MOUNT, shown.status ? L"Un&mount" : L"&Mount");
+    const auto progress = control(ID_PROGRESS);
+    SendMessageW(progress, PBM_SETMARQUEE, !idle, 0);
+    ShowWindow(progress, idle ? SW_HIDE : SW_SHOW);
+}
+
+void set_columns() {
+    const auto list = control(ID_LIST);
+    RECT area;
+    GetClientRect(list, &area);
+    constexpr int percent[] = {10, 32, 18, 18, 22};
+    for (int i = 0; i < 5; ++i) ListView_SetColumnWidth(list, i, area.right * percent[i] / 100);
+}
+
+void show_window() {
+    ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(window);
+}
+
+// True if `button` was chosen. Without it, the box only informs.
+bool dialog(const std::string& title, const std::string& text, const wchar_t* button, PCWSTR icon) {
+    TASKDIALOGCONFIG config{};
+    config.cbSize = sizeof(config);
+    config.hwndParent = window;
+    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
+    config.pszWindowTitle = L"tgdisk";
+    config.pszMainIcon = icon;
+    const auto wide_title = wide(title), wide_text = wide(text);
+    config.pszMainInstruction = wide_title.c_str();
+    config.pszContent = wide_text.c_str();
+    const TASKDIALOG_BUTTON buttons[] = {{IDOK, button}, {IDCANCEL, L"Cancel"}};
+    if (button) {
+        config.pButtons = buttons;
+        config.cButtons = 2;
+        config.nDefaultButton = IDCANCEL;
+    } else {
+        config.dwCommonButtons = TDCBF_OK_BUTTON;
+    }
+    int pressed = IDCANCEL;
+    TaskDialogIndirect(&config, &pressed, nullptr, nullptr);
+    return pressed == IDOK;
+}
+
+// Changing a disk unmounts them all: what is open on them must be closed first.
+std::string unmount_notice() {
+    return shown.status ? "\n\nThe disks are unmounted for a moment: close the files open on them first." : "";
+}
+
+// ---- Icon
+
+NOTIFYICONDATAW icon_data() {
+    NOTIFYICONDATAW data{};
+    data.cbSize = sizeof(data);
+    data.hWnd = window;
+    data.uID = 1;
+    return data;
+}
+
+void update_icon(DWORD action = NIM_MODIFY) {
+    auto data = icon_data();
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    data.uCallbackMessage = message_icon;
+    static std::map<int, HICON> icons;
+    auto& icon = icons[shown.status ? ICON_ON : ICON_OFF];
+    if (!icon) LoadIconMetric(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(shown.status ? ICON_ON : ICON_OFF), LIM_SMALL, &icon);
+    data.hIcon = icon;
+    std::string tip = "tgdisk: ";
+    if (!busy.empty()) tip += busy;
+    else if (!shown.status) tip += "disks not mounted";
+    else {
+        tip += shown.status->connection;
+        for (const auto& [letter, disk] : shown.status->disks)
+            if (!disk.waiting.empty()) tip += std::format("\n{} to send: {}", letter, disk.waiting);
+    }
+    wcsncpy_s(data.szTip, wide(tip).c_str(), _TRUNCATE);
+    Shell_NotifyIconW(action, &data);
+    if (action == NIM_ADD) {
+        data.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &data);
+    }
+}
+
+void notify(const std::string& title, const std::string& text) {
+    auto data = icon_data();
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_WARNING;
+    wcsncpy_s(data.szInfoTitle, wide(title).c_str(), _TRUNCATE);
+    wcsncpy_s(data.szInfo, wide(text).c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &data);
+}
+
+// Each new problem once, when the window is not there to show it.
+void notify_problems() {
+    std::map<std::string, std::string> problems;
+    if (shown.status)
+        for (const auto& [letter, disk] : shown.status->disks)
+            if (!disk.problem.empty()) problems[letter] = disk.problem;
+    if (!IsWindowVisible(window))
+        for (const auto& [letter, problem] : problems)
+            if (const auto known = notified.find(letter); known == notified.end() || known->second != problem)
+                notify("Disk " + letter, problem);
+    notified = std::move(problems);
+}
+
+[[noreturn]] void leave() {
+    auto data = icon_data();
+    Shell_NotifyIconW(NIM_DELETE, &data);
+    ExitProcess(0);  // without waiting for the background thread, which only reads when no job is in progress
+}
+
+void open_disk(const DiskConfig& disk) {
+    ShellExecuteW(window, L"open", wide(disk.letter + "\\").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void show_menu(int x, int y) {
+    const auto menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, ID_SHOW, L"&Open tgdisk");
+    SetMenuDefaultItem(menu, ID_SHOW, FALSE);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const auto& disks = shown.config.disks;
+    for (std::size_t i = 0; i < disks.size(); ++i) {
+        const auto* status = status_of(disks[i]);
+        std::string name;
+        for (const char c : disks[i].name) name += c == '&' ? "&&" : std::string(1, c);  // a single one underlines the next letter
+        AppendMenuW(menu, status && status->mounted ? MF_STRING : MF_STRING | MF_GRAYED, ID_FIRST_DISK + i,
+                    wide(std::format("{}  {}", disks[i].letter, name)).c_str());
+    }
+    if (!disks.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, busy.empty() && !disks.empty() ? MF_STRING : MF_STRING | MF_GRAYED, ID_MOUNT,
+                shown.status ? L"Un&mount the disks" : L"&Mount the disks");
+    AppendMenuW(menu, busy.empty() ? MF_STRING : MF_STRING | MF_GRAYED, ID_EXIT,
+                shown.status ? L"E&xit (the disks stay mounted)" : L"E&xit");
+    SetForegroundWindow(window);  // otherwise the menu would stay after a click elsewhere
+    TrackPopupMenuEx(menu, TPM_RIGHTBUTTON, x, y, window, nullptr);
+    DestroyMenu(menu);
+}
+
+// ---- Actions
+
+struct Form {
+    DiskConfig disk;
+    bool create;
+};
+
+INT_PTR CALLBACK form_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lparam) {
+    constexpr const wchar_t* units[] = {L"MB", L"GB", L"TB"};
+    auto* form = reinterpret_cast<Form*>(GetWindowLongPtrW(box, DWLP_USER));
+    if (message == WM_INITDIALOG) {
+        SetWindowLongPtrW(box, DWLP_USER, lparam);
+        form = reinterpret_cast<Form*>(lparam);
+        SetWindowTextW(box, form->create ? L"New disk" : L"Change a disk");
+        SetDlgItemTextW(box, IDOK, form->create ? L"Create" : L"Change");
+        SetDlgItemTextW(box, ID_NAME, wide(form->disk.name).c_str());
+        SendDlgItemMessageW(box, ID_NAME, EM_LIMITTEXT, 32, 0);
+        EnableWindow(GetDlgItem(box, ID_NAME), form->create);
+        for (const auto* unit : units) SendDlgItemMessageW(box, ID_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(unit));
+        const auto size = exact_size(form->disk.size);
+        const auto digits = size.find_first_not_of("0123456789");
+        SetDlgItemTextW(box, ID_SIZE, wide(size.substr(0, digits)).c_str());
+        SendDlgItemMessageW(box, ID_SIZE, EM_LIMITTEXT, 7, 0);
+        SendDlgItemMessageW(box, ID_UNIT, CB_SETCURSEL, std::string_view("MGT").find(size[digits]), 0);
+        // Only the letters that are free, and the current one. T first, as in "Telegram".
+        const auto& current = form->disk.letter;
+        const auto& disks = shown.config.disks;
+        int chosen = -1;
+        char best = 0;
+        for (char letter = 'D'; letter <= 'Z'; ++letter) {
+            const std::string text{letter, ':'};
+            const bool taken = letter_in_use(letter) || std::ranges::find(disks, text, &DiskConfig::letter) != disks.end();
+            if (taken && text != current) continue;
+            const auto row = SendDlgItemMessageW(box, ID_LETTER, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(text).c_str()));
+            if (current.empty() ? best == 0 || (letter >= 'T' && best < 'T') : text == current) {
+                chosen = static_cast<int>(row);
+                best = letter;
+            }
+        }
+        SendDlgItemMessageW(box, ID_LETTER, CB_SETCURSEL, chosen, 0);
+        return TRUE;
+    }
+    if (message != WM_COMMAND) return FALSE;
+    if (LOWORD(wparam) == IDCANCEL) EndDialog(box, IDCANCEL);
+    if (LOWORD(wparam) != IDOK) return LOWORD(wparam) == IDCANCEL;
+    const auto text = [&](int id) {
+        wchar_t buffer[64];
+        GetDlgItemTextW(box, id, buffer, static_cast<int>(std::size(buffer)));
+        return utf8(fs::path(buffer));
+    };
+    try {
+        auto disk = form->disk;
+        disk.name = text(ID_NAME);
+        disk.letter = text(ID_LETTER);
+        disk.size = parse_size(text(ID_SIZE) + text(ID_UNIT));
+        // Refused here rather than once the disks are unmounted.
+        if (form->create) add_disk(config_file, disk);
+        else change_disk(config_file, disk.name, disk.size, disk.letter);
+        form->disk = disk;
+        EndDialog(box, IDOK);
+    } catch (const std::exception& error) {
+        MessageBoxW(box, wide(error.what()).c_str(), L"tgdisk", MB_ICONWARNING);
+    }
+    return TRUE;
+}
+
+bool fill(Form& form) {
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(DIALOG_DISK), window, form_procedure,
+                           reinterpret_cast<LPARAM>(&form)) == IDOK;
+}
+
+// A disk changes, which needs them all unmounted.
+Job change_job(std::string title, std::vector<std::string> arguments, std::string input, Remount remount, bool show_output = false) {
+    return {std::move(title), [=] { return run_unmounted(run_command, arguments, input, remount); }, show_output};
+}
+
+void create_disk() {
+    Form form{{.size = 100ull << 30}, true};
+    if (!fill(form)) return;
+    const auto& disk = form.disk;
+    if (shown.status && !dialog(std::format("Create \"{}\"?", disk.name), unmount_notice().substr(2), L"Create", nullptr)) return;
+    start(change_job(std::format("Creating \"{}\"", disk.name),
+                     {"create", disk.name, "--size", exact_size(disk.size), "--letter", disk.letter}, "", Remount::always));
+}
+
+void change(const DiskConfig& before) {
+    Form form{before, false};
+    if (!fill(form)) return;
+    std::vector<std::string> arguments{"set", before.name};
+    if (form.disk.size != before.size) arguments.insert(arguments.end(), {"--size", exact_size(form.disk.size)});
+    if (form.disk.letter != before.letter) arguments.insert(arguments.end(), {"--letter", form.disk.letter});
+    if (arguments.size() == 2) return;
+    if (shown.status && !dialog(std::format("Change \"{}\"?", before.name), unmount_notice().substr(2), L"Change", nullptr)) return;
+    start(change_job(std::format("Changing \"{}\"", before.name), arguments, "", Remount::as_before));
+}
+
+INT_PTR CALLBACK delete_procedure(HWND box, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_INITDIALOG) {
+        const auto& [title, text] = *reinterpret_cast<const std::pair<std::string, std::string>*>(lparam);
+        SetWindowTextW(box, wide(title).c_str());
+        SetDlgItemTextW(box, ID_DETAILS, wide(text).c_str());
+        SendDlgItemMessageW(box, IDC_STATIC, STM_SETICON, reinterpret_cast<WPARAM>(LoadIconW(nullptr, IDI_WARNING)), 0);
+        SetFocus(GetDlgItem(box, IDCANCEL));
+        return FALSE;  // the focus is set
+    }
+    if (message != WM_COMMAND) return FALSE;
+    const bool ticked = IsDlgButtonChecked(box, ID_UNDERSTOOD) == BST_CHECKED;
+    if (LOWORD(wparam) == ID_UNDERSTOOD) EnableWindow(GetDlgItem(box, IDOK), ticked);
+    if (LOWORD(wparam) == IDCANCEL || (LOWORD(wparam) == IDOK && ticked)) EndDialog(box, LOWORD(wparam));
+    return TRUE;
+}
+
+void delete_disk(const DiskConfig& disk) {
+    std::string contents;
+    try {
+        const auto [used, unsent] = usage(shown.config, disk);
+        contents = std::format("It holds {}", used);
+        if (unsent > 0) contents += std::format(", and {} file{} never sent to Telegram", unsent, unsent == 1 ? "" : "s");
+        contents += ".\n\n";
+    } catch (const std::exception&) {
+        // A damaged index must not prevent the deletion.
+    }
+    const std::pair question(std::format("Delete \"{}\" ({})", disk.name, disk.letter),
+                             contents + "All its files will be erased from Telegram, for every computer, and from this one. Nothing "
+                                        "brings them back." + unmount_notice());
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(DIALOG_DELETE), window, delete_procedure,
+                        reinterpret_cast<LPARAM>(&question)) != IDOK)
+        return;
+    start(change_job(std::format("Deleting \"{}\"", disk.name), {"delete", disk.name}, "delete\n",
+                     shown.config.disks.size() == 1 ? Remount::unless_done : Remount::as_before));
+}
+
+void clean(const DiskConfig& disk) {
+    const auto text = std::format("What was deleted or replaced more than {} days ago is erased from Telegram. The files you see on the "
+                                  "disk stay.", shown.config.retention_days) + unmount_notice();
+    if (!dialog(std::format("Free up the space of \"{}\"?", disk.name), text, L"Free up space", nullptr)) return;
+    start(change_job(std::format("Cleaning \"{}\"", disk.name), {"gc", "--disk", disk.name}, "", Remount::as_before, true));
+}
+
+void mount() { start({"Mounting the disks", [] { return run_command({"mount"}, ""); }}); }
+
+void mount_or_unmount() {
+    if (!shown.status) return mount();
+    const bool waiting = std::ranges::any_of(shown.status->disks, [](const auto& disk) { return !disk.second.waiting.empty(); });
+    if (waiting && !dialog("Unmount the disks?",
+                           "Some files are not on Telegram yet. They stay on this computer, and leave at the next mount.",
+                           L"Unmount", TD_WARNING_ICON))
+        return;
+    start({"Unmounting the disks", [] { return run_command({"unmount"}, ""); }});
+}
+
+// The login asks for codes and passwords: it stays in the guided setup, in a console of its own.
+void log_in() {
+    if (shown.status && !dialog("Log in to Telegram?", unmount_notice().substr(2), L"Log in", nullptr)) return;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    auto line = command_line({"setup"});
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, nullptr, &startup, &process)) {
+        dialog("The setup cannot be started", "Install tgdisk again.", nullptr, TD_ERROR_ICON);
+        return;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
+void finished(const Done& done) {
+    busy.clear();
+    if (quit_when_done) leave();
+    update_buttons();
+    update_details();
+    update_icon();
+    auto text = done.outcome.output.substr(done.outcome.output.size() - std::min<std::size_t>(done.outcome.output.size(), 1500));
+    text.erase(text.find_last_not_of('\n') + 1);
+    if (text.find("no Telegram session") != std::string::npos) text = "You are not logged in to Telegram yet: choose \"Log in\" first.";
+    if (!done.outcome.done) {
+        const auto title = done.job.title + " failed";
+        if (IsWindowVisible(window)) dialog(title, text, nullptr, TD_ERROR_ICON);
+        else notify(title, text);
+    } else if (done.job.show_output) {
+        dialog(done.job.title, text, nullptr, TD_INFORMATION_ICON);
+    }
+}
+
+void command(int id) {
+    if (id == ID_SHOW) return show_window();
+    if (id >= ID_FIRST_DISK && id < ID_FIRST_DISK + static_cast<int>(shown.config.disks.size()))
+        return open_disk(shown.config.disks[id - ID_FIRST_DISK]);
+    if (!busy.empty() || !IsWindowEnabled(window)) return;  // a question is on screen: the menu of the icon still works
+    // A copy: what is shown changes while a question is on screen.
+    std::optional<DiskConfig> disk;
+    if (const auto* row = selected()) disk = *row;
+    switch (id) {
+        case ID_CREATE: return create_disk();
+        case ID_LOGIN: return log_in();
+        case ID_MOUNT: return mount_or_unmount();
+        case ID_EXIT: return leave();
+    }
+    if (!disk) return;
+    switch (id) {
+        case ID_OPEN: return open_disk(*disk);
+        case ID_CHANGE: return change(*disk);
+        case ID_DELETE: return delete_disk(*disk);
+        case ID_CLEAN: return clean(*disk);
+    }
+}
+
+INT_PTR CALLBACK procedure(HWND handle, UINT message, WPARAM wparam, LPARAM lparam) {
+    static const UINT taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    if (message == taskbar_created) update_icon(NIM_ADD);  // Explorer restarted
+    switch (message) {
+        case WM_INITDIALOG: {
+            window = handle;
+            const auto list = control(ID_LIST);
+            ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+            const wchar_t* titles[] = {L"Drive", L"Name", L"Used", L"Size", L"State"};
+            for (int i = 0; i < 5; ++i) {
+                LVCOLUMNW column{};
+                column.mask = LVCF_TEXT;
+                column.pszText = const_cast<wchar_t*>(titles[i]);
+                ListView_InsertColumn(list, i, &column);
+            }
+            set_columns();
+            update_buttons();
+            update_icon(NIM_ADD);
+            return TRUE;
+        }
+        case message_snapshot: {
+            const std::unique_ptr<Snapshot> snapshot(reinterpret_cast<Snapshot*>(lparam));
+            shown = std::move(*snapshot);
+            update_list();
+            update_buttons();
+            update_details();
+            update_icon();
+            notify_problems();
+            return TRUE;
+        }
+        case message_done:
+            finished(*std::unique_ptr<Done>(reinterpret_cast<Done*>(lparam)));
+            return TRUE;
+        case message_icon:
+            if (LOWORD(lparam) == NIN_SELECT || LOWORD(lparam) == NIN_KEYSELECT) show_window();
+            if (LOWORD(lparam) == WM_CONTEXTMENU) show_menu(static_cast<short>(LOWORD(wparam)), static_cast<short>(HIWORD(wparam)));
+            return TRUE;
+        case message_show:
+            show_window();
+            return TRUE;
+        case message_quit:  // by the installer: a job in progress ends first
+            if (busy.empty()) leave();
+            quit_when_done = true;
+            return TRUE;
+        case WM_DPICHANGED:
+            PostMessageW(handle, message_columns, 0, 0);  // once the dialog has resized its controls
+            return FALSE;
+        case message_columns:
+            set_columns();
+            return TRUE;
+        case WM_NOTIFY: {
+            const auto& event = *reinterpret_cast<const NMHDR*>(lparam);
+            if (event.idFrom != ID_LIST) return FALSE;
+            if (event.code == LVN_ITEMCHANGED && !updating) update_buttons();
+            if (event.code == NM_DBLCLK && IsWindowEnabled(control(ID_OPEN))) command(ID_OPEN);
+            return TRUE;
+        }
+        case WM_COMMAND:
+            if (LOWORD(wparam) == IDCANCEL) ShowWindow(handle, SW_HIDE);  // the icon stays
+            else command(LOWORD(wparam));
+            return TRUE;
+        case WM_ENDSESSION:
+            if (wparam) leave();
+            return TRUE;
+    }
+    return FALSE;
+}
+
+// The one already running is asked to close, or to show itself.
+bool tell_other(const std::wstring& title, UINT message, DWORD wait) {
+    const auto other = FindWindowW(window_class, title.c_str());
+    if (!other) return true;
+    DWORD id = 0;
+    GetWindowThreadProcessId(other, &id);
+    AllowSetForegroundWindow(id);
+    const auto process = OpenProcess(SYNCHRONIZE, FALSE, id);
+    PostMessageW(other, message, 0, 0);
+    const bool ended = !process || WaitForSingleObject(process, wait) == WAIT_OBJECT_0;
+    if (process) CloseHandle(process);
+    return ended;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    CLI::App app{"Icon and window of tgdisk"};
+    app.allow_windows_style_options(false);
+    std::string config, local_store;
+    bool startup = false, quit = false;
+    app.add_option("--config", config, "Configuration file");
+    app.add_option("--local-store", local_store, "Replaces Telegram with this folder, to test without a network");
+    app.add_flag("--startup", startup, "Mounts the disks and only shows the icon");
+    app.add_flag("--quit", quit, "Closes the one already running, after what it is doing");
+    CLI11_PARSE(app, argc, argv);
+
+    config_file = config.empty() ? default_folders().config / "config.toml" : fs::absolute(config);
+    // One window for each configuration: a trial never closes the real one.
+    const auto title = config.empty() ? std::wstring(L"tgdisk") : L"tgdisk - " + config_file.wstring();
+    if (quit) return tell_other(title, message_quit, 120'000) ? 0 : 1;
+    if (FindWindowW(window_class, title.c_str())) {
+        if (!startup) tell_other(title, message_show, 0);
+        return 0;
+    }
+    const auto add = [](const char* option, const std::string& path) {
+        if (!path.empty()) options.insert(options.end(), {option, utf8(fs::absolute(path).generic_u8string())});
+    };
+    add("--config", config);
+    add("--local-store", local_store);
+
+    const INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&controls);
+    const auto instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW type{};
+    type.cbSize = sizeof(type);
+    GetClassInfoExW(nullptr, WC_DIALOG, &type);
+    type.hInstance = instance;
+    type.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(ICON_ON));
+    type.lpszClassName = window_class;
+    type.style &= ~CS_GLOBALCLASS;
+    RegisterClassExW(&type);
+    if (!CreateDialogParamW(instance, MAKEINTRESOURCEW(DIALOG_MAIN), nullptr, procedure, 0)) return 1;
+    SetWindowTextW(window, title.c_str());
+    std::thread(work).detach();
+    if (startup) {
+        try {
+            if (!load_config(config_file).disks.empty()) mount();
+        } catch (const std::exception& error) {
+            notify("tgdisk", error.what());
+        }
+    } else {
+        show_window();
+    }
+    for (MSG message; GetMessageW(&message, nullptr, 0, 0) > 0;)
+        if (!IsDialogMessageW(window, &message)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    return 0;
+}

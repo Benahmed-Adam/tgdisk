@@ -53,11 +53,18 @@ add_executable(tgdiskd apps/tgdiskd/main.cpp src/transport/telegram_store.cpp)
 target_link_libraries(tgdiskd PRIVATE tgdisk_vfs CLI11::CLI11 Td::TdStatic)
 target_link_options(tgdiskd PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)  # no console window
 
+# Icon next to the clock and its window.
+add_executable(tgdiskw WIN32 apps/tgdiskw/main.cpp apps/tgdiskw/panel.cpp apps/tgdiskw/tgdiskw.rc apps/tgdiskw/tgdiskw.manifest)
+target_compile_definitions(tgdiskw PRIVATE UNICODE)
+target_link_libraries(tgdiskw PRIVATE tgdisk_core CLI11::CLI11 comctl32)
+target_link_options(tgdiskw PRIVATE /ENTRY:mainCRTStartup)
+
 enable_testing()
 add_subdirectory(tests)
 
 # The manifest switches arguments, paths and environment variables to UTF-8.
 target_sources(tgdisk PRIVATE src/platform/utf8.manifest)
 target_sources(tgdiskd PRIVATE src/platform/utf8.manifest)
+target_sources(tgdiskw PRIVATE src/platform/utf8.manifest)
 target_sources(tgdisk_tests PRIVATE src/platform/utf8.manifest)
 target_sources(tgdisk_vfs_tests PRIVATE src/platform/utf8.manifest)

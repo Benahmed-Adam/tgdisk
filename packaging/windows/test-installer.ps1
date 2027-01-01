@@ -23,12 +23,22 @@ function Uninstall($option) {
     Assert (-not (Test-Path $menu)) "$menu remains after uninstalling"
     Assert ((Get-UserPath) -eq "C:\before;C:\after") "PATH after uninstalling: $(Get-UserPath)"
 }
+# The installer and the uninstaller must close the window, which would keep its program in use.
+function Open-Window {
+    $window = Start-Process "$app\tgdiskw.exe" -PassThru
+    for ($i = 0; $window.MainWindowTitle -ne "tgdisk" -and $i -lt 100; $i++) { Start-Sleep -Milliseconds 200; $window.Refresh() }
+    Assert ($window.MainWindowTitle -eq "tgdisk") "the window does not open"
+}
 foreach ($pass in 1, 2) {  # the second one is an update
     Install
+    Assert (-not (Get-Process tgdiskw -ErrorAction SilentlyContinue)) "the window is still open after installation $pass"
+    Open-Window
     Assert ((Get-UserPath) -eq "C:\before;C:\after;$app") "PATH after installation $pass`: $(Get-UserPath)"
 }
 Assert (Test-Path $driver) "WinFsp is missing"
-Assert (Test-Path "$([Environment]::GetFolderPath('Startup'))\tgdisk.lnk") "no shortcut in the Startup folder"
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\tgdisk.lnk")
+Assert ($shortcut.TargetPath -eq "$app\tgdiskw.exe" -and $shortcut.Arguments -eq "--startup") "the icon does not start with Windows"
+Assert (Test-Path "$menu\tgdisk.lnk") "no shortcut to the window in the Start menu"
 Assert (Test-Path "$menu\Uninstall tgdisk.lnk") "no uninstaller in the Start menu"
 Assert ((Get-Item "$app\THIRD-PARTY-NOTICES.txt").Length -gt 10KB) "third-party licenses are missing"
 
