@@ -91,7 +91,7 @@ WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos: <https://g
 | 2 | `bench` | Done, target met in every measurement, over Wi-Fi with a 2.3 GB file. The last three: 67 to 69 Mbit/s sequential, 95% of seeks under 0.52 to 0.82 s, and under 0.96 to 1.76 s during a sequential read (2.2 s at most) |
 | 3 | `tgdiskd` daemon, read-only disks | Done. The disk shows up in Explorer, refuses every write, reads at 52 Mbit/s; text files and videos open with a double-click. A 5-minute video resumes 0.7 to 1.9 s after a seek. One sequential read stalled for 15 s, once; the cause is unknown and it was not reproduced |
 | 4 | Copying, replacing, renaming and deleting in Explorer, `verify`, `gc`, `takeover` | Done. On the real service, a 300 MB file left in 55 s and read back identical in 46 s; files renamed, moved, replaced, changed and deleted, and uploads interrupted by `unmount` that resumed at the next mount. Killing the process at each step of a write is tested with a local folder in place of Telegram |
-| 5 | Changing part of a large file without downloading all of it | Done with a local folder in place of Telegram: changing 5 bytes of a 700 MB file takes 54 ms and sends one block of three. Notepad, Word, Excel and VS Code change their files, also without a network. Not tried yet on the real service, nor with LibreOffice |
+| 5 | Changing part of a large file without downloading all of it | Done. On the real service, changing 5 bytes of a 300 MB file takes 1.6 s, then one block of two is completed and sent in 98 s, and the file read back is identical. With a local folder in place of Telegram, Notepad, Word, Excel and VS Code change their files, also without a network. Not tried with LibreOffice |
 
 ## Building
 
