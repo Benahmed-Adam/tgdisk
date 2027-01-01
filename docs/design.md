@@ -1,0 +1,295 @@
+# tgdisk design
+
+Translated from the original design of December 31, 2026, and updated: Windows only, several disks. What is already written and measured is in the [README](../README.md); this page also describes what is planned.
+
+## Overview
+
+tgdisk shows private Telegram channels as disks in Windows Explorer. Files are opened, copied, renamed and edited with the usual applications. Behind them, a C++ daemon cuts the files into blocks, sends them to Telegram and reads back the ranges requested.
+
+Two uses are targeted: reading large files without downloading them whole, and editing everyday documents with a double-click. It must be possible to move freely through an 8 GB video, and to save a text file from Notepad.
+
+tgdisk does not replace a backup. Telegram can close an account or change its limits, so every important file must exist elsewhere.
+
+Values marked "default" are starting points.
+
+### Scope of version 1
+
+| Topic | In v1 | Out of v1 |
+|---|---|---|
+| System | Windows | Linux, macOS, mobile |
+| Access | Disks in Explorer, each with its own size | Status icons on files |
+| Writing | Creation, replacement and in-place modification | Publishing a file that is still open |
+| Machines | One writer at a time, handed over with `tgdisk takeover` | Several simultaneous writers |
+| Encryption | None, but the format allows for it | XChaCha20-Poly1305 per frame |
+| Small files | One block per file | Grouping into packs |
+| Storage | Telegram, and a local folder for tests | S3 or other |
+
+### Vocabulary
+
+| Term | Meaning |
+|---|---|
+| Block | Piece of a file of 256 MiB at most, sent as a document in a message |
+| Frame | 1 MiB slice of a block, the smallest unit read, checked and cached |
+| Generation | Complete and immutable version of the contents of a file |
+| DATA | Private channel that holds the blocks of a disk |
+| META | Private channel that holds the journal and checkpoints of a disk |
+| Staging | Persistent local area where writes wait to be sent |
+
+## Architecture
+
+One daemon, `tgdiskd`, serves every disk. A TDLib session can only be opened by one process, so the disks share it. Everything else belongs to a single disk: its two channels, its index, its cache folder and its staging. A disk that cannot be mounted does not prevent the others from working.
+
+The transport is an interface: one version writes to Telegram, the other to a local folder, to test without a network. The core, `FileSystemCore`, knows no WinFsp type and returns its own errors, which the adapter converts to `NTSTATUS`.
+
+### Disks and sizes
+
+Each disk has a name, which is also its volume label, a drive letter and a size. The size is a limit chosen by the user, not space reserved on Telegram. Explorer shows it as the capacity of the disk, and the rest after the files stored as free space. A file that does not fit is refused. The size can be changed at any time, but not below what the disk already holds.
+
+The channels are called `tgdisk <name> DATA` and `tgdisk <name> META`. Creating a disk whose channels already exist on the account finds its files again. Only channels created by the account itself are accepted.
+
+### Reading a range
+
+1. The disk looks up the current generation of the file in the index.
+2. It converts the requested position into block and frame numbers.
+3. The cache returns the frames already present. A missing frame requested by several readers is only downloaded once.
+4. The transport downloads the missing frames, whose hash is checked before they enter the cache.
+5. If the read is sequential, the next frames are requested at low priority.
+
+### Writing a file (milestone 4)
+
+1. The data goes to the staging. For an existing file, tgdisk prepares a working copy.
+2. Once the file is closed and has gone 5 seconds without a write (default), its size and hashes are computed. The generation becomes `STAGED`.
+3. The transport sends the new or modified blocks to DATA and records their `message_id` in SQLite.
+4. When all the blocks are confirmed, a journal segment is published to META.
+5. The generation becomes `PUBLISHED` and its staging is deleted.
+
+A copy finished in Explorer is therefore not necessarily a copy sent. `tgdisk status` shows what is still waiting.
+
+## Block format
+
+A block contains up to 256 frames, followed by a hash table and a 96-byte footer. A full block weighs 256 MiB + 8,288 bytes.
+
+```text
++---------+---------+-----+-----------+--------------+--------+
+| frame 0 | frame 1 | ... | frame n-1 | hash table   | footer |
+| 1 MiB   | 1 MiB   |     | <= 1 MiB  | n x 32 bytes | 96 B   |
++---------+---------+-----+-----------+--------------+--------+
+```
+
+The metadata is at the end so that each frame starts on a multiple of 1 MiB. Telegram refuses requests that straddle two 1 MiB windows, and a header at the beginning would shift everything.
+
+### Block footer, version 1
+
+Integers are little-endian.
+
+| Position | Size (bytes) | Field | Contents |
+|---|---|---|---|
+| 0 | 16 | `file_id` | UUID of the file |
+| 16 | 8 | `generation` | Generation number |
+| 24 | 4 | `block_index` | Rank of the block in the file |
+| 28 | 4 | `block_count` | Total number of blocks |
+| 32 | 4 | `frame_size` | Size of a stored frame, 1,048,576 |
+| 36 | 4 | `frame_count` | Number of frames in the block |
+| 40 | 8 | `data_size` | Useful bytes of the block |
+| 48 | 2 | `version` | 1 |
+| 50 | 1 | `cipher` | 0 = none |
+| 51 | 1 | `hash_algo` | 1 = BLAKE3 |
+| 52 | 4 | reserved | 0 |
+| 56 | 32 | `footer_hash` | BLAKE3 of the hash table and of bytes 0 to 55 of the footer |
+| 88 | 4 | `footer_size` | 96 |
+| 92 | 4 | `magic` | `TGFB` |
+
+A reader starts from the last 8 bytes: they give the size of the footer, so a future version can lengthen it.
+
+A new generation reuses the unchanged blocks of the previous one. `generation` and `block_count` therefore describe the file when the block was created. The exact composition of a generation is in META.
+
+### Computing a position
+
+```text
+block_payload = 256 * frame_payload
+block_index   = offset / block_payload
+frame_index   = (offset % block_payload) / frame_payload
+frame_offset  = (offset % block_payload) % frame_payload
+```
+
+`frame_payload` is 1 MiB without encryption. The code must always ask the `FrameCodec` for it, because a 16-byte tag will bring it down to 1,048,560.
+
+### Message on DATA
+
+The document is called `<block_uid>.bin` and its caption contains `tgfs1 <block_uid>`. This random 128-bit identifier makes it possible to find an upload whose confirmation was lost. No file name or path appears on DATA.
+
+`tgfs1` and `TGFB` come from the first name of the project. They are part of the stored format and do not change, otherwise the files already sent would become unreadable.
+
+## Index and journal
+
+SQLite is the reference while running, META is the reference after losing the computer. Everything that is `PUBLISHED` can be rebuilt from META alone. The schema is in [schema.hpp](../src/index/schema.hpp).
+
+Names are compared in Unicode NFC, without regard to case, so `Notes.txt` and `notes.txt` cannot coexist in a folder. The names Windows forbids are refused.
+
+### META journal
+
+Each operation that changes the published tree adds a record to the journal, in the same SQLite transaction as the change. The records are grouped into JSON Lines segments.
+
+```json
+{"seq":412,"prev":"9f2c…","writer":"b7e1…","op":"publish","path":"/films/a.mkv","file_id":"…","gen":3,"size":8589934592,"blocks":[{"uid":"…","msg":1287,"size":268435456}]}
+```
+
+The operations are `mkdir`, `publish`, `rename`, `setattr`, `delete` and `purge`. `prev` contains the hash of the previous record, which reveals a missing or modified segment.
+
+Planned: a checkpoint, a compressed copy of the database, published then pinned every 1,000 operations or every 24 hours (default). The last three are kept, with the segments that follow the oldest.
+
+### Rebuilding
+
+1. Read the checkpoint pinned on META and check its hash (planned; the journal is replayed from the beginning until then).
+2. Replay the following segments in `seq` order, checking the `prev` chain.
+3. Go through DATA to report missing or orphan blocks.
+4. Recover the missing frame hashes from the footer of the blocks, at the first read.
+
+### Sudden stop during a write
+
+| Moment of the stop | State at restart | Recovery |
+|---|---|---|
+| During the copy to the staging | Incomplete new file | The partial copy is deleted |
+| During an in-place modification | Working copy not closed | Back to the previous version, copy kept as `name (recovered).ext` |
+| While a block is being sent | Block without `message_id` | The whole block is sent again |
+| Block sent, confirmation lost | Message on DATA, unknown to the index | `block_uid` is looked up in recent messages, then attached |
+| All blocks sent, segment not published | `UPLOADING` generation | The pending segment is published |
+| Segment published, local state not updated | META ahead of SQLite | The segment is replayed, without effect if already applied |
+
+### Deletion and cleaning
+
+A deletion removes the entry from the tree and makes the generation `OBSOLETE`. A block is erased from DATA after 7 days (default), when no kept generation uses it any more and the `purge` record is published. An orphan waits for the same time.
+
+## Telegram transport
+
+tgdisk uses TDLib with a dedicated user account. The public Bot API is too limited for 256 MiB blocks.
+
+| Limit | Value | Consequence |
+|---|---|---|
+| File sent by a free account | 2 GB | 256 MiB block, wide margin |
+| Download through the public Bot API | 20 MB | Ruled out |
+| Range read per request | Within one 1 MB window | Aligned frames |
+| Parts of an unfinished upload | Kept from a few minutes to a few hours | Resumed by whole block |
+| Throughput of a free account | Slowed down after tens of GB | The delay of `FLOOD_PREMIUM_WAIT` is respected |
+
+Requests are served in this order: read requested by an application, META journal, prefetching, upload of blocks, cleaning. A minimum share of the throughput stays reserved for uploads, so that a long read does not block them.
+
+| Error | Reaction |
+|---|---|
+| `FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X` | Wait X seconds, without another attempt in between |
+| Expired file reference | Reload the message, then retry the read |
+| Network loss | Retry with an increasing delay and a random share |
+| Wrong frame hash | Discard the frame, download it once more, then report a read error |
+| Revoked session or closed account | Stop uploads, keep the staging, mount read-only |
+
+- The index stores the `message_id`, because TDLib's local file identifiers are not stable from one session to the next.
+- TDLib keeps its own copies of the files it downloads. They are deleted once cached, otherwise the computer would fill up twice.
+- The client must use its own `api_id`, which each user creates. Its title cannot contain "Telegram" without "Unofficial" in front (API terms).
+
+## The disk in Explorer
+
+tgdisk runs in the session of the user, never as administrator: a disk mounted by an administrator process is invisible in the ordinary Explorer, and conversely an application started as administrator does not see the disks. Installing the WinFsp driver does need administrator rights, daily use does not.
+
+| Operation | Behavior in v1 |
+|---|---|
+| Browse a folder, read properties | Answered by SQLite, without the network |
+| Open and read | From the working copy, the cache or Telegram |
+| Create, write, extend, truncate | Local write at any position |
+| Rename or move | Atomic in the index, can replace a file |
+| Delete | Removed from the tree, blocks erased later |
+| Lock a file | Windows sharing modes |
+| `FlushFileBuffers` | Data durable on the computer, not yet on Telegram |
+| Permissions per file, owners | Not managed, access reserved for the user of the session |
+| Alternate streams, extended attributes, links | Not supported |
+
+### Editing with a double-click (milestone 5)
+
+1. The double-click opens the file. tgdisk downloads the frames missing from the cache while the application waits.
+2. On saving, the first write creates a working copy in the staging. The unmodified parts still come from the old generation.
+3. The saved version is visible at once to all applications.
+4. After the file is closed and 5 seconds of calm, tgdisk creates a generation. Several Ctrl+S in a row therefore only cause one upload.
+5. The modified blocks are completed if needed, then sent. The others are reused.
+
+WinFsp asks for operations to be accepted until `Close`, which follows `Cleanup`. A late write reopens the working copy and creates one more generation.
+
+Some applications write into the original file. Others, like Word, create a temporary file and rename it over the old one. Both must work, and the 5-second delay avoids sending most temporary files.
+
+Telegram does not allow part of a document to be changed. The smallest upload is therefore a whole block, limited to the size of the file: one byte changed in an 8 GB file costs up to 256 MiB in each direction.
+
+Databases, virtual machines, Git repositories and projects being compiled do not belong on tgdisk: their files stay open, or come by the thousand with one message each.
+
+## Cache and staging
+
+| Area | Default limit | When it is full |
+|---|---|---|
+| Read cache, shared equally between the disks | 20 GiB | The least recently read frames are deleted |
+| Staging and working copies | 50 GiB | New writes are refused |
+
+tgdisk also keeps 5 GiB free on the computer (default). The cache can be deleted without losing anything, the staging cannot.
+
+Prefetching starts after three frames read in order. It requests 4 frames ahead, then doubles up to 32, and falls back to zero after a seek.
+
+## Starting and stopping
+
+1. Take a lock to prevent a second daemon.
+2. For each disk, open SQLite, check its integrity and mount.
+3. Connect to Telegram in the background and catch up with META.
+
+The disks mount even without a network. The tree and the cached frames stay readable, the rest gives a read error after 30 seconds. On stopping, tgdisk finishes local writes and unmounts, without waiting for uploads, which resume at the next start.
+
+The installer offers to start the daemon when the user signs in, with a shortcut in the Startup folder. A Windows service is ruled out, because it runs outside the session of the user.
+
+## Commands
+
+| Command | Effect | Milestone |
+|---|---|---|
+| `tgdisk setup` | Guided login, creation of a disk and mounting | |
+| `tgdisk login` | Logs the dedicated account in and saves the session | 1 |
+| `tgdisk create`, `set`, `disks` | Creates, changes and lists the disks | |
+| `tgdisk put`, `get`, `ls` | Uploads, downloads and lists, without mounting | 1 |
+| `tgdisk rebuild` | Rebuilds the index from META | 1 |
+| `tgdisk bench` | Measures throughput and seek latency | 2 |
+| `tgdisk mount`, `unmount`, `status` | Mounts or unmounts the disks, shows their state | 3 |
+| `tgdisk verify [--deep]` | Checks that the blocks are present, and their contents with `--deep` | 4 |
+| `tgdisk gc [--dry-run]` | Erases expired generations and orphans | 4 |
+| `tgdisk takeover` | Gives this computer the right to write | 4 |
+
+The journal contains the identifier of the machine that writes. If the last segment comes from another machine, tgdisk will mount read-only until a `tgdisk takeover`. This rule avoids a mistake, but does not protect against two daemons active at the same moment.
+
+The settings are described in [tgdisk.example.toml](../config/tgdisk.example.toml). Secrets are never in the configuration.
+
+## Security
+
+Version 1 does not protect the confidentiality of files. Telegram, and anyone with access to the account or the channels, can read their contents, and META contains the names and the tree. Identity documents, passwords and private keys must not be stored on tgdisk without prior encryption, for example with Cryptomator or `rclone crypt`.
+
+The session folder gives access to the Telegram account. Its permissions reserve it for the user, it stays out of the Git repository and never appears in the logs.
+
+Hashes detect accidental corruption. They do not prevent a person who controls the channel from replacing a block and its journal.
+
+Planned: a second `FrameCodec` will encrypt each frame with XChaCha20-Poly1305. The file identifier, the generation and the block and frame numbers will be authenticated with it, which will prevent frames from being swapped. META will have to be encrypted too. The key will come from a passphrase derived with Argon2id, or from the Windows credential store for automatic start. A lost key will make the files unreadable.
+
+## Tests
+
+Most tests go through the local store and run without a Telegram account. Tests with the real service are run by hand, on separate channels.
+
+| Type | What is checked |
+|---|---|
+| Format | Files of 0 bytes, 1 byte, 1 MiB, 256 MiB and one byte on either side of these two limits |
+| Corruption | One byte changed in a frame, the table or the footer is detected |
+| Reading | Random ranges are identical to those of the source file |
+| Disks | Each disk has its own files and letter, its size is shown and enforced |
+| Transport | Imposed waits, cuts, lost answers, expired references |
+| Rebuilding | The tree obtained after deleting the index is identical to the original |
+| Modification (planned) | Random writes, truncations and appends give the same file as on a local disk, and only the blocks touched are sent again |
+| Sudden stop (planned) | Process killed at each step of a write, then recovery without losing a closed file |
+| Applications (planned) | Notepad, Word, Excel, VS Code and LibreOffice |
+
+## Milestones
+
+1. **Command line.** A file of more than 2 GB is sent, then recovered after `rebuild`, with an identical hash.
+2. **Measurements.** `tgdisk bench` gives the sustained throughput and the latency of a random seek. The project goes on if 95% of seeks take less than 2 seconds and the throughput exceeds 20 Mbit/s.
+3. **Read-only.** The disk appears in Explorer, a video can be browsed and a text file opens with a double-click.
+4. **Creation and replacement.** Files can be copied, renamed and deleted, and the sudden stop tests pass.
+5. **In-place modification.** The application tests pass, offline included for a cached file.
+6. **First public release**, with the installer. It can come as soon as milestone 4 is reached.
+7. **Later.** Encryption and packs of small files, in an order to be chosen according to use.

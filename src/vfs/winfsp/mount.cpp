@@ -62,19 +62,19 @@ void describe(const Entry& entry, FSP_FSCTL_FILE_INFO& info) {
 }
 
 [[noreturn]] void already_used(const std::string& point) {
-    throw Error(std::format("{} is already in use: change mount_point in the configuration", point));
+    throw Error(std::format("{} is already in use: choose another letter with \"tgdisk set\"", point));
 }
 
 class WinFspMount : public Mount {
 public:
-    WinFspMount(FileSystemCore& core, const std::string& point, const std::string& label)
-        : core_(core), label_(std::filesystem::path(label).wstring()) {
+    WinFspMount(FileSystemCore& core, const std::string& point, const std::string& label, std::uint64_t size)
+        : core_(core), label_(std::filesystem::path(label).wstring()), size_(size) {
         label_.resize(std::min(label_.size(), std::size(FSP_FSCTL_VOLUME_INFO{}.VolumeLabel)));
         if (!NT_SUCCESS(FspLoad(nullptr)))
             throw Error("WinFsp is not installed: https://github.com/winfsp/winfsp/releases/latest");
         // Windows answers "access denied" for the letter of a real drive: better to say why.
-        const auto letter = point.size() == 2 && point[1] == ':' ? (point[0] | 0x20) - 'a' : -1;
-        if (letter >= 0 && letter < 26 && (GetLogicalDrives() >> letter & 1) != 0) already_used(point);
+        const bool letter = point.size() == 2 && point[1] == ':';
+        if (letter && letter_in_use(point[0])) already_used(point);
         build_security();
 
         FSP_FSCTL_VOLUME_PARAMS params{};
@@ -125,7 +125,7 @@ public:
         check(status, std::format("cannot mount on {}", point));
         check(FspFileSystemStartDispatcher(disk_, threads), "cannot start the disk");
         // Shortly after an unmount, Explorer can miss WinFsp's announcement and not show the disk.
-        if (letter >= 0) SHChangeNotify(SHCNE_DRIVEADD, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, (target + L'\\').c_str(), nullptr);
+        if (letter) SHChangeNotify(SHCNE_DRIVEADD, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, (target + L'\\').c_str(), nullptr);
     }
 
     ~WinFspMount() override {
@@ -197,8 +197,8 @@ private:
         const auto& label = self(disk).label_;
         const auto stored = self(disk).core_.stored();
         if (!stored) return to_status(stored.error());
-        info->TotalSize = *stored;
-        info->FreeSize = 0;  // read-only: nothing can be copied to it
+        info->TotalSize = self(disk).size_;
+        info->FreeSize = self(disk).size_ - std::min(*stored, self(disk).size_);
         info->VolumeLabelLength = static_cast<UINT16>(label.size() * sizeof(WCHAR));
         std::ranges::copy(label, info->VolumeLabel);
         return STATUS_SUCCESS;
@@ -292,6 +292,7 @@ private:
 
     FileSystemCore& core_;
     std::wstring label_;
+    std::uint64_t size_;
     FSP_FILE_SYSTEM* disk_ = nullptr;
     PSECURITY_DESCRIPTOR security_ = nullptr;
     ULONG security_size_ = 0;
@@ -299,8 +300,8 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Mount> mount_disk(FileSystemCore& core, const std::string& point, const std::string& label) {
-    return std::make_unique<WinFspMount>(core, point, label);
+std::unique_ptr<Mount> mount_disk(FileSystemCore& core, const std::string& point, const std::string& label, std::uint64_t size) {
+    return std::make_unique<WinFspMount>(core, point, label, size);
 }
 
 }  // namespace tgdisk

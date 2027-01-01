@@ -29,7 +29,7 @@ fs::path folder(const char* variable) {
 
 Folders default_folders() {
     const auto local = folder("LOCALAPPDATA") / "tgdisk";
-    return {folder("APPDATA") / "tgdisk", local / "data", local / "cache", "T:"};
+    return {folder("APPDATA") / "tgdisk", local / "data", local / "cache"};
 }
 
 ProcessLock::ProcessLock(const fs::path& file) {
@@ -63,6 +63,8 @@ void make_private(const fs::path& folder) {
     }
     if (!done) throw Error(std::format("cannot reserve {} for the user", utf8(folder)));
 }
+
+bool letter_in_use(char letter) { return (GetLogicalDrives() >> ((letter | 0x20) - 'a') & 1) != 0; }
 
 bool is_elevated() {
     TOKEN_ELEVATION elevation{};

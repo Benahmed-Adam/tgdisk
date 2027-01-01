@@ -2,19 +2,28 @@
 #
 # [meta], [gc] and [staging] are meant for writing and are not read yet, except min_disk_free, which already limits the cache.
 
-# mount_point, data_dir and cache_dir have default values
-# mount_point = "T:"
-volume_label = "tgdisk"
+# data_dir and cache_dir have default values
 
-[telegram]                                # filled in by "tgdisk init"
-# data_chat_id = -1001111111111
-# meta_chat_id = -1002222222222
+# One section per disk, written by "tgdisk create" and changed by "tgdisk set"
+[[disks]]
+name = "Videos"
+letter = "T:"
+size = "2TiB"
+data_chat_id = -1001111111111
+meta_chat_id = -1002222222222
+
+[[disks]]
+name = "Documents"
+letter = "U:"
+size = "500GiB"
+data_chat_id = -1003333333333
+meta_chat_id = -1004444444444
 
 [blocks]
 frames_per_block = 256                    # applies to new files
 
 [cache]
-max_bytes       = "20GiB"
+max_bytes       = "20GiB"                 # shared equally between the disks
 prefetch_frames = 32
 
 [staging]

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <limits>
 #include <vector>
 
 #include "index/index.hpp"
@@ -12,6 +13,7 @@ struct PutOptions {
     std::filesystem::path staging;  // folder emptied at each upload
     std::uint32_t frames_per_block;
     Id writer;
+    std::uint64_t capacity = std::numeric_limits<std::uint64_t>::max();  // size chosen for the disk
 };
 
 // Uploads a local file, reusing the unchanged blocks of the previous version.

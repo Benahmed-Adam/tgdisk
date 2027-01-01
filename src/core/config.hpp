@@ -2,28 +2,45 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace tgdisk {
+
+struct DiskConfig {
+    std::string name;    // also the volume label and the name of its folders
+    std::string letter;  // "T:"
+    std::uint64_t size = 0;
+    std::int64_t data_chat_id = 0;  // 0 with --local-store
+    std::int64_t meta_chat_id = 0;
+};
 
 struct Config {
     std::filesystem::path data_dir;
     std::filesystem::path cache_dir;
-    std::int64_t data_chat_id = 0;  // 0 until "tgdisk init" has chosen the channels
-    std::int64_t meta_chat_id = 0;
+    std::vector<DiskConfig> disks;
     std::uint32_t frames_per_block = 256;
-    std::string mount_point;  // "T:" or a folder
-    std::string volume_label = "tgdisk";
-    std::uint64_t cache_max_bytes = 20ull << 30;
+    std::uint64_t cache_max_bytes = 20ull << 30;  // shared equally between the disks
     std::uint64_t min_disk_free = 5ull << 30;
     std::uint32_t prefetch_frames = 32;
     std::string log_level = "info";
 };
 
+// "20GB" or "20GiB": an integer followed by a unit, both binary like in Explorer. Throws Error.
+std::uint64_t parse_size(std::string_view text);
+// "1.5 GB", as Explorer shows it.
+std::string size_text(std::uint64_t bytes);
+
 // A missing file gives the default values.
 Config load_config(const std::filesystem::path& file);
 
-// Adds both channels to the [telegram] section, leaving the rest of the file alone.
-void save_channels(const std::filesystem::path& file, std::int64_t data_chat_id, std::int64_t meta_chat_id);
+// Text of the configuration file with one more disk, or with a new size or letter for an existing one. Throws Error if the
+// result would be refused. Comments and other settings are kept, and nothing is written.
+std::string add_disk(const std::filesystem::path& file, const DiskConfig& disk);
+std::string change_disk(const std::filesystem::path& file, const std::string& name, std::optional<std::uint64_t> size,
+                        const std::optional<std::string>& letter);
+void save_config(const std::filesystem::path& file, const std::string& text);
 
 }  // namespace tgdisk

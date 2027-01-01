@@ -1,9 +1,10 @@
-// The daemon: mounts the disk, then connects to Telegram in the background. "tgdisk mount" starts it, "tgdisk unmount" stops
-// it.
+// The daemon: mounts the disks, then connects to Telegram in the background. "tgdisk mount" starts it, "tgdisk unmount"
+// stops it.
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <CLI/CLI.hpp>
+#include <algorithm>
 #include <format>
 #include <thread>
 
@@ -20,83 +21,121 @@ using namespace tgdisk;
 
 namespace {
 
-// What the background connection came to.
-class Progress {
-public:
-    void set(std::string text) {
-        const std::lock_guard lock(mutex_);
-        text_ = std::move(text);
-    }
-    std::string get() {
-        const std::lock_guard lock(mutex_);
-        return text_;
-    }
-
-private:
-    std::mutex mutex_;
-    std::string text_ = "connecting";
+struct Disk {
+    DiskConfig config;
+    std::unique_ptr<BlockStore> data;
+    std::unique_ptr<MetaLog> meta;
+    std::optional<Index> index;
+    // Kept even when the letter is taken: destroying it closes the session, which the other disks share.
+    std::optional<FileSystemCore> core;
+    std::unique_ptr<Mount> mount;
+    std::string error;  // guarded by the mutex of run()
 };
 
 void run(const Config& config, const std::string& local_store) {
-    if (is_elevated())
-        throw Error("run tgdisk without administrator rights: Explorer would not see the disk");
+    if (is_elevated()) throw Error("run tgdisk without administrator rights: Explorer would not see the disks");
+    if (config.disks.empty()) throw Error("there is no disk yet: run \"tgdisk create\"");
 
     // Destroyed after the lock: when "tgdisk unmount" ends, another command can take it at once.
     std::optional<LocalServer> server;
     const ProcessLock lock(config.data_dir / "tgdisk.lock");
-    Index index(config.data_dir / "index.db");
-    index.check();
 
     std::shared_ptr<TelegramClient> client;
-    std::unique_ptr<BlockStore> data;
-    std::unique_ptr<MetaLog> meta;
-    if (local_store.empty()) {
-        if (config.data_chat_id == 0 || config.meta_chat_id == 0) throw Error("no channel configured: run \"tgdisk init\"");
-        client = std::make_shared<TelegramClient>(config.data_dir / "session", config.cache_dir);
-        data = std::make_unique<TelegramStore>(client, config.data_chat_id);
-        meta = std::make_unique<TelegramMetaLog>(client, config.meta_chat_id);
-    } else {
-        data = std::make_unique<LocalStore>(fs::path(local_store) / "data");
-        meta = std::make_unique<LocalMetaLog>(fs::path(local_store) / "meta");
+    if (local_store.empty()) client = std::make_shared<TelegramClient>(config.data_dir / "session", config.cache_dir);
+
+    std::vector<std::unique_ptr<Disk>> disks;
+    for (const auto& disk_config : config.disks) {
+        auto& disk = *disks.emplace_back(std::make_unique<Disk>());
+        disk.config = disk_config;
+        const fs::path name(disk.config.name);
+        try {
+            if (client) {
+                disk.data = std::make_unique<TelegramStore>(client, disk.config.data_chat_id);
+                disk.meta = std::make_unique<TelegramMetaLog>(client, disk.config.meta_chat_id);
+            } else {
+                disk.data = std::make_unique<LocalStore>(fs::path(local_store) / name / "data");
+                disk.meta = std::make_unique<LocalMetaLog>(fs::path(local_store) / name / "meta");
+            }
+            fs::create_directories(config.data_dir / "disks" / name);
+            disk.index.emplace(config.data_dir / "disks" / name / "index.db");
+            disk.index->check();
+            disk.core.emplace(*disk.index, *disk.data,
+                              CacheOptions{config.cache_dir / "disks" / name, config.cache_max_bytes / config.disks.size(),
+                                           config.min_disk_free},
+                              config.prefetch_frames);
+            disk.mount = mount_disk(*disk.core, disk.config.letter, disk.config.name, disk.config.size);
+            spdlog::info("{} mounted on {}", disk.config.name, disk.config.letter);
+        } catch (const std::exception& error) {
+            // The other disks must stay usable.
+            disk.error = error.what();
+            spdlog::error("{}: {}", disk.config.name, error.what());
+        }
     }
+    if (std::ranges::none_of(disks, [](const auto& disk) { return disk->mount != nullptr; }))
+        throw Error(std::format("{}: {}", disks.front()->config.name, disks.front()->error));
 
-    FileSystemCore core(index, *data, {config.cache_dir / "frames", config.cache_max_bytes, config.min_disk_free},
-                        config.prefetch_frames);
-    auto disk = mount_disk(core, config.mount_point, config.volume_label);
-    spdlog::info("disk mounted on {}", config.mount_point);
-
-    Progress progress;
-    std::thread connection([&] {
+    std::mutex mutex;  // guards `connection` and the errors of the disks
+    std::string connection = "connecting";
+    const auto report = [&](std::string& where, std::string text) {
+        if (!text.empty()) spdlog::error("{}", text);
+        const std::lock_guard guard(mutex);
+        where = std::move(text);
+    };
+    std::thread background([&] {
         try {
             if (client) client->connect();
-            const auto added = core.catch_up(*meta);
-            spdlog::info("connected, {} operations received from META", added);
-            progress.set("");
         } catch (const std::exception& error) {
-            spdlog::error("{}", error.what());
-            progress.set(error.what());
+            report(connection, error.what());
+            return;
+        }
+        report(connection, "");
+        for (const auto& disk : disks) {
+            if (!disk->mount) continue;
+            try {
+                const auto added = disk->core->catch_up(*disk->meta);
+                spdlog::info("{}: {} operations received from META", disk->config.name, added);
+            } catch (const std::exception& error) {
+                report(disk->error, error.what());
+            }
         }
     });
+
+    const auto describe = [&] {
+        const std::lock_guard guard(mutex);
+        auto text = std::format("Telegram: {}\n", !connection.empty() ? connection
+                                                  : !client           ? "replaced by a local folder"
+                                                  : client->online()  ? "connected"
+                                                                      : "offline");
+        std::uint64_t cached = 0;
+        for (const auto& disk : disks) {
+            text += std::format("{}  {}: ", disk->config.letter, disk->config.name);
+            if (disk->mount) {
+                const auto used = disk->core->stored();
+                text += std::format("{} used of {}, read-only\n", used ? size_text(*used) : "?", size_text(disk->config.size));
+                cached += disk->core->cached();
+            }
+            if (!disk->error.empty()) text += std::format("{}{}\n", disk->mount ? "    " : "not mounted, ", disk->error);
+        }
+        return text + std::format("Cache: {} of {}\n", size_text(cached), size_text(config.cache_max_bytes));
+    };
 
     std::exception_ptr failure;
     try {
         server.emplace(config.data_dir / "run" / "tgdiskd.sock");
         server->run([&](const std::string& question) -> std::optional<std::string> {
             if (question == "stop") return std::nullopt;
-            auto state = progress.get();
-            if (state.empty()) state = !client ? "local folder" : client->online() ? "connected" : "offline";
-            return std::format("Disk: {}, read-only\nTelegram: {}\nCache: {:.1f} GB of {:.1f} GB\n",
-                               config.mount_point, state, core.cached() / 1e9, config.cache_max_bytes / 1e9);
+            return describe();
         });
     } catch (...) {
         failure = std::current_exception();
     }
 
     // Running reads fail at once, instead of holding up the unmount for up to 30 s.
-    data->close();
-    disk.reset();
-    connection.join();
-    spdlog::info("disk unmounted");
+    for (const auto& disk : disks)
+        if (disk->data) disk->data->close();
+    for (const auto& disk : disks) disk->mount.reset();
+    background.join();
+    spdlog::info("disks unmounted");
     if (failure) std::rethrow_exception(failure);
 }
 

@@ -17,7 +17,7 @@ TEST_CASE("missing configuration: default values") {
     const auto config = load_config(folder.path / "missing.toml");
     CHECK(config.data_dir == default_folders().data);
     CHECK(config.frames_per_block == 256);
-    CHECK(config.data_chat_id == 0);
+    CHECK(config.disks.empty());
 }
 
 TEST_CASE("the provided example is valid") {
@@ -27,36 +27,69 @@ TEST_CASE("the provided example is valid") {
     CHECK(config.cache_max_bytes == 20ull << 30);
     CHECK(config.min_disk_free == 5ull << 30);
     CHECK(config.prefetch_frames == 32);
-    CHECK(config.mount_point == utf8(default_folders().mount));
+    REQUIRE(config.disks.size() == 2);
+    CHECK(config.disks[1].letter == "U:");
+    CHECK(config.disks[1].size == 500ull << 30);
+}
+
+TEST_CASE("sizes, in the binary units of Explorer") {
+    CHECK(parse_size("500MB") == 500ull << 20);
+    CHECK(parse_size("100GiB") == 100ull << 30);
+    CHECK(parse_size("2TB") == 2ull << 40);
+    const auto* wrong = GENERATE("", "GB", "100", "-1GB", "1.5GB", "10 GB", "10gb", "10XB", "99999999999GB");
+    CHECK_THROWS_AS(parse_size(wrong), Error);
+    CHECK(size_text(0) == "0 bytes");
+    CHECK(size_text(1536) == "1.5 KB");
+    CHECK(size_text(100ull << 30) == "100 GB");
 }
 
 TEST_CASE("a wrong configuration is refused") {
     const Folder folder;
     const auto file = folder.path / "config.toml";
-    write_file(file, GENERATE("data_dir = 3", "[blocks]\nframes_per_block = 0", "[blocks]\nframes_per_block = 257",
-                              "[blocks]\nframes_per_block = \"256\"", "[telegram]\ndata_chat_id = \"a\"",
-                              "[log]\nlevel = \"chatty\"", "not toml at all",
-                              "[cache]\nmax_bytes = \"20\"", "[cache]\nmax_bytes = \"-1GiB\"", "[cache]\nmax_bytes = \"63MiB\"",
-                              "[cache]\nmax_bytes = \"99999999999GiB\"", "[cache]\nprefetch_frames = 257"));
+    const std::string disk = "[[disks]]\nname = \"A\"\nletter = \"T:\"\nsize = \"1GB\"\n";
+    write_file(file, GENERATE_COPY(
+        std::string("data_dir = 3"), "[blocks]\nframes_per_block = 0", "[blocks]\nframes_per_block = 257",
+        "[blocks]\nframes_per_block = \"256\"", "[log]\nlevel = \"chatty\"", "not toml at all", "[cache]\nmax_bytes = \"20\"",
+        "[cache]\nmax_bytes = \"63MiB\"", "[cache]\nprefetch_frames = 257", "disks = 3", "disks = [3]", "[disks]\nname = \"A\"",
+        disk + "data_chat_id = \"a\"", "[[disks]]\nletter = \"T:\"\nsize = \"1GB\"", "[[disks]]\nname = \"A\"\nsize = \"1GB\"",
+        "[[disks]]\nname = \"A\"\nletter = \"T:\"", "[[disks]]\nname = \"a/b\"\nletter = \"T:\"\nsize = \"1GB\"",
+        "[[disks]]\nname = \"A\"\nletter = \"5:\"\nsize = \"1GB\"", "[[disks]]\nname = \"A\"\nletter = \"T:\"\nsize = \"0GB\"",
+        disk + "[[disks]]\nname = \"a\"\nletter = \"U:\"\nsize = \"1GB\"", disk + "[[disks]]\nname = \"B\"\nletter = \"t:\"\nsize = \"1GB\"",
+        disk + "[[disks]]\nname = \"B\"\nletter = \"U:\"\nsize = \"1GB\"\n[cache]\nmax_bytes = \"100MiB\""));
     CHECK_THROWS_AS(load_config(file), Error);
 }
 
-TEST_CASE("init adds the channels without touching the rest") {
+TEST_CASE("disks are added and changed without touching the rest") {
     const Folder folder;
     const auto file = folder.path / "new" / "config.toml";
-    save_channels(file, -1001, -1002);
-    CHECK(load_config(file).data_chat_id == -1001);
-    CHECK(load_config(file).meta_chat_id == -1002);
+    save_config(file, add_disk(file, {"Vidéos", "t:", 100ull << 30, -1001, -1002}));
+    save_config(file, "# mine\n" + add_disk(file, {"Photos", "U:", 1536ull << 20}) + "# end\n[log]\nlevel = \"warn\" # quiet\n");
+    save_config(file, add_disk(file, {"Music", "V:", 3ull << 40}));
 
-    write_file(file, "volume_label = \"Café\" # to keep\n[telegram]\n# empty\n[log]\nlevel = \"warn\"");
-    save_channels(file, -1003, -1004);
-    CHECK(read_file(file) ==
-          "volume_label = \"Café\" # to keep\n[telegram]\ndata_chat_id = -1003\nmeta_chat_id = -1004\n# empty\n[log]\nlevel = \"warn\"");
+    auto disks = load_config(file).disks;
+    REQUIRE(disks.size() == 3);
+    CHECK(disks[0].name == "Vidéos");
+    CHECK(disks[0].letter == "T:");
+    CHECK(disks[0].data_chat_id == -1001);
+    CHECK(disks[0].meta_chat_id == -1002);
+    CHECK(disks[1].size == 1536ull << 20);
+    CHECK(disks[2].size == 3ull << 40);
 
-    write_file(file, "[log]\nlevel = \"warn\"");
-    save_channels(file, -1005, -1006);
-    CHECK(load_config(file).meta_chat_id == -1006);
-    CHECK(load_config(file).log_level == "warn");
+    const auto before = read_file(file);
+    auto expected = before;
+    expected.replace(expected.find("1536MiB"), 7, "200GiB");
+    expected.replace(expected.find("U:"), 2, "W:");
+    CHECK(change_disk(file, "PHOTOS", 200ull << 30, "W:") == expected);
+    CHECK(read_file(file) == before);
+
+    CHECK_THROWS_AS(change_disk(file, "Photos", {}, "T:"), Error);
+    CHECK_THROWS_AS(change_disk(file, "Photos", {}, "nope"), Error);
+    CHECK_THROWS_AS(change_disk(file, "Missing", 1ull << 30, {}), Error);
+    CHECK_THROWS_AS(add_disk(file, {"music", "X:", 1ull << 30}), Error);
+    CHECK_THROWS_AS(add_disk(file, {"Other", "V:", 1ull << 30}), Error);
+    CHECK_THROWS_AS(add_disk(file, {"Other", "X:", 0}), Error);
+    CHECK_THROWS_AS(add_disk(file, {std::string(33, 'a'), "X:", 1ull << 30}), Error);
+    CHECK_THROWS_AS(change_disk(folder.path / "missing.toml", "A", 1ull << 30, {}), Error);
 }
 
 TEST_CASE("a second process is refused") {

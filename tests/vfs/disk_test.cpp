@@ -28,10 +28,11 @@ struct Disk {
         : index(machine.index_file),
           data(channels.path / "data"),
           core(index, data, {machine.folder.path / "frames", 1ull << 30, 0}),
-          mount(mount_disk(core, letter, "Café")) {}
+          mount(mount_disk(core, letter, "Café", size)) {}
 
     fs::path path(std::string_view name) const { return fs::path(letter + '/') / name; }
 
+    std::uint64_t size = 100ull << 30;
     std::string letter = free_letter();
     Index index;
     LocalStore data;
@@ -87,6 +88,11 @@ TEST_CASE("disk: folders, names and properties") {
     CHECK(system == std::wstring(L"tgdisk"));
     CHECK((flags & FILE_READ_ONLY_VOLUME) != 0);
     CHECK(GetDriveTypeW(root.c_str()) == DRIVE_FIXED);
+
+    ULARGE_INTEGER total{}, available{};
+    REQUIRE(GetDiskFreeSpaceExW(root.c_str(), &available, &total, nullptr));
+    CHECK(total.QuadPart == disk.size);
+    CHECK(total.QuadPart - available.QuadPart < 1 << 20);  // 17 bytes stored, rounded up
 }
 
 TEST_CASE("disk: reads at any position, by several programs at once") {
@@ -171,7 +177,7 @@ TEST_CASE("disk: letter already taken, then given back on unmount") {
     Machine machine(channels);
     machine.put("a", "/a.txt");
     Disk disk(machine, channels);
-    CHECK_THROWS_MATCHES(mount_disk(disk.core, disk.letter, "tgdisk"), Error, MessageMatches(ContainsSubstring("already in use")));
+    CHECK_THROWS_MATCHES(mount_disk(disk.core, disk.letter, "tgdisk", disk.size), Error, MessageMatches(ContainsSubstring("already in use")));
     CHECK(read_file(disk.path("a.txt")) == "a");
 
     // A file still open does not prevent unmounting.
@@ -179,6 +185,6 @@ TEST_CASE("disk: letter already taken, then given back on unmount") {
     REQUIRE(open_file);
     disk.mount.reset();
     CHECK_FALSE(fs::exists(disk.path("a.txt")));
-    disk.mount = mount_disk(disk.core, disk.letter, "tgdisk");
+    disk.mount = mount_disk(disk.core, disk.letter, "tgdisk", disk.size);
     CHECK(read_file(disk.path("a.txt")) == "a");
 }

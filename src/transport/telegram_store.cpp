@@ -470,10 +470,6 @@ std::int64_t TelegramClient::find_or_create_channel(const std::string& title) {
         ->id_;
 }
 
-std::string TelegramClient::channel_title(std::int64_t chat_id) {
-    return session_->call<td_api::chat>([&] { return td_api::make_object<td_api::getChat>(chat_id); })->title_;
-}
-
 TelegramStore::TelegramStore(std::shared_ptr<TelegramClient> client, std::int64_t chat_id)
     : client_(std::move(client)), chat_id_(chat_id) {}
 

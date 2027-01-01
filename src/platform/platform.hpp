@@ -13,7 +13,6 @@ struct Folders {
     std::filesystem::path config;
     std::filesystem::path data;  // index, session, staging
     std::filesystem::path cache;
-    std::filesystem::path mount;
 };
 
 Folders default_folders();
@@ -32,6 +31,9 @@ private:
 
 // Reserves a folder, and what it contains, for the current user.
 void make_private(const std::filesystem::path& folder);
+
+// True if a drive already has this letter.
+bool letter_in_use(char letter);
 
 // True if the program runs as administrator.
 bool is_elevated();

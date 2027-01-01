@@ -27,8 +27,6 @@ public:
 
     // Channel created by this account under this title, existing or new.
     std::int64_t find_or_create_channel(const std::string& title);
-    // Throws Error if the channel is not accessible.
-    std::string channel_title(std::int64_t chat_id);
 
 private:
     friend class TelegramStore;

@@ -578,8 +578,6 @@ TEST_CASE("Telegram: init finds the channels of the account, even archived") {
     const auto meta = client->find_or_create_channel("tgdisk META");
     CHECK(server.channels.size() == 3);
     CHECK(client->find_or_create_channel("tgdisk META") == meta);
-    CHECK(client->channel_title(meta) == "tgdisk META");
-    CHECK_THROWS_AS(client->channel_title(-99), Error);
 }
 
 TEST_CASE("Telegram: login asks a refused question again and only keeps the api_id at the end") {

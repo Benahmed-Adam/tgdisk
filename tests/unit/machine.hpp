@@ -34,7 +34,7 @@ struct Machine {
         const auto file = folder.path / "source";
         write_file(file, content);
         Index index(index_file);
-        put_file(index, data, meta, file, TgPath::parse(remote), {folder.path / "staging", frames_per_block, writer});
+        put_file(index, data, meta, file, TgPath::parse(remote), {folder.path / "staging", frames_per_block, writer, capacity});
     }
 
     std::string get(std::string_view remote) {
@@ -67,6 +67,7 @@ struct Machine {
     Id writer = random_id();
     fs::path index_file = folder.path / "index.db";
     std::uint32_t frames_per_block = 2;
+    std::uint64_t capacity = 1ull << 40;
 };
 
 inline void flip_byte(const fs::path& file, std::size_t position) {

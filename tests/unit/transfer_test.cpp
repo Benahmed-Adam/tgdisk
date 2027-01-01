@@ -246,6 +246,21 @@ TEST_CASE("a failed upload leaves nothing in the index") {
     CHECK(machine.get("/folder/a.txt") == "content");
 }
 
+TEST_CASE("a disk refuses what does not fit its size") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.capacity = 10;
+    machine.put("123456", "/a.txt");
+    CHECK_THROWS_MATCHES(machine.put("12345", "/b.txt"), Error, MessageMatches(ContainsSubstring("4 bytes free")));
+    CHECK_THROWS_AS(machine.put("12345678901", "/a.txt"), Error);
+    CHECK(machine.sent() == 1);
+    machine.put("1234567890", "/a.txt");  // replaces the 6 bytes
+    machine.put("", "/empty.txt");
+    machine.capacity = 5;  // smaller than its contents, after a rebuild for example
+    CHECK_THROWS_AS(machine.put("1", "/c.txt"), Error);
+    CHECK(machine.tree() == "/a.txt 10\n/empty.txt 0\n");
+}
+
 TEST_CASE("name conflicts and existing local files") {
     const Folder channels;
     Machine machine(channels);

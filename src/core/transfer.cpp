@@ -10,6 +10,7 @@
 #include <random>
 
 #include "codec/block.hpp"
+#include "core/config.hpp"
 #include "core/frames.hpp"
 #include "meta/journal.hpp"
 #include "platform/platform.hpp"
@@ -77,6 +78,10 @@ void put_file(Index& index, BlockStore& data, MetaLog& meta, const fs::path& loc
     const auto mtime = mtime_ns(local);
     const auto previous = index.file(remote).value_or(File{random_id(), 0, 0, {}});
     File file{previous.file_id, previous.gen + 1, fs::file_size(local), {}};
+    const auto used = index.total_size() - previous.size;
+    if (file.size > options.capacity || used > options.capacity - file.size)
+        throw Error(std::format("not enough room: {} needed, {} free. \"tgdisk set\" makes the disk larger", size_text(file.size),
+                                size_text(options.capacity - std::min(used, options.capacity))));
 
     const auto block_payload = std::uint64_t{options.frames_per_block} * FrameCodec::frame_payload;
     const auto block_count = static_cast<std::uint32_t>((file.size + block_payload - 1) / block_payload);
