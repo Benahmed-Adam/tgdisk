@@ -11,11 +11,12 @@ tgdisk is not a backup: Telegram can close an account or change its limits. Use 
 | 1 | `login`, `create`, `put`, `get`, `ls`, `rebuild` | Done. On the real service, a 2.3 GB file uploaded and then downloaded after a `rebuild` has an identical hash |
 | 2 | `bench` | Done, target met in every measurement, over Wi-Fi with a 2.3 GB file. The last three: 67 to 69 Mbit/s sequential, 95% of seeks under 0.52 to 0.82 s, and under 0.96 to 1.76 s during a sequential read (2.2 s at most) |
 | 3 | `tgdiskd` daemon, read-only disks | Done. The disk shows up in Explorer, refuses every write, reads at 52 Mbit/s; text files and videos open with a double-click. A 5-minute video resumes 0.7 to 1.9 s after a seek. One sequential read stalled for 15 s, once; the cause is unknown and it was not reproduced |
-| 4 to 6 | Writing from Explorer, persistent staging, `verify`, `gc`, `takeover` | To do |
+| 4 | Copying, replacing, renaming and deleting in Explorer, `verify`, `gc`, `takeover` | Written and tested with a local folder in place of Telegram, including a process killed at each step of a write. Not tried on the real service yet |
+| 5 | Changing part of a large file without downloading all of it | To do |
 
 ## Installing
 
-There is no public release yet: the first one will come when files can be copied into the disks from Explorer (milestone 4). Until then, every successful [CI run](https://github.com/Benahmed-Adam/tgdisk/actions) keeps the installer of its version, or you can [build it](#building).
+There is no public release yet: the first one will come once writing has been tried on the real service. Until then, every successful [CI run](https://github.com/Benahmed-Adam/tgdisk/actions) keeps the installer of its version, or you can [build it](#building).
 
 The installer works for the current user, on 64-bit Windows 10 (version 1903) or later. It adds the programs, the WinFsp driver if it is missing, and, if you want, mounting at sign-in and the `tgdisk` command in the PATH. Its last page opens the guided setup, also found in the Start menu. Only WinFsp asks for administrator rights.
 
@@ -39,7 +40,7 @@ tgdisk set Documents --size 200GB               # or --letter
 
 - Each disk has two private channels, "tgdisk Videos DATA" and "tgdisk Videos META". The name is in their title and the size in their description, so the account knows its disks.
 - On another computer, or after losing the configuration, `tgdisk login` (or `tgdisk setup`) finds every disk of the account, with its size and its files. Each computer keeps its own drive letters. A size changed on one computer reaches the others the next time they mount.
-- Send files from one computer at a time: nothing prevents two of them from writing together yet. Reading from several is fine.
+- Only one computer writes to a disk: the last one that did. On the others it is read-only, until you run `tgdisk takeover` there. Let the first one finish sending, and unmount it, before you do. Reading from several is fine.
 - The size is the limit you choose: nothing is reserved on Telegram. Units are those of Explorer, where 1 GB is 1,024 MB.
 - There is no command to delete a disk. To stop using one on a computer, remove its `[[disks]]` section from the configuration; the next `tgdisk login` brings it back. Its files stay on Telegram until you delete the two channels yourself.
 
@@ -50,17 +51,26 @@ tgdisk put holiday.mp4 /Trips/ --disk Videos    # --disk is only needed when the
 tgdisk ls /Trips --disk Videos
 tgdisk get /Trips/holiday.mp4 copy.mp4 --disk Videos
 tgdisk rebuild --disk Videos                    # lost index, or files sent from another computer
+tgdisk verify --disk Videos                     # are all the files complete on Telegram? --deep also downloads and checks them
+tgdisk gc --disk Videos --dry-run               # what deleted or replaced more than 7 days ago can be erased from Telegram
+tgdisk takeover --disk Videos                   # lets this computer write to a disk last used on another one
 tgdisk bench /Trips/holiday.mp4 --disk Videos   # throughput and seek latency, on a file of at least 100 MB
 ```
 
 ## The disks in Explorer
 
 ```powershell
-tgdisk mount      # starts the tgdiskd daemon and mounts every disk, read-only
-tgdisk status     # connection, disks and cache
+tgdisk mount      # starts the tgdiskd daemon and mounts every disk
+tgdisk status     # connection, disks, files waiting to be sent, and cache
 tgdisk unmount    # unmounts the disks and stops the daemon
 ```
 
+- **A copy finished in Explorer is not on Telegram yet.** The file first stays on this computer, in `%LOCALAPPDATA%\tgdisk\data`, and leaves in the background 5 seconds after it is closed. `tgdisk status` shows what is still waiting. If you unmount or turn off the computer, sending resumes at the next mount. Never delete that folder while files are waiting.
+- Up to 50 GB can wait, and 5 GB always stay free on the computer. Beyond that, copies are refused with "not enough space": wait for the uploads, or change `[staging]` in the configuration.
+- Deleting is immediate, without the recycle bin. Telegram keeps the contents until `tgdisk gc`, but no command brings a deleted file back.
+- Changing part of a file already sent first downloads all of it, and is refused above 256 MB. Replacing it whole has no limit.
+- Attributes, creation dates and permissions are not kept, only the modification date.
+- After a crash or a power cut, closed files are all there. One that was being changed gets its previous version back, next to a "(recovered)" copy of the new one; a new file whose copy had not finished is removed.
 - Run `tgdisk mount` without administrator rights, otherwise Explorer would not see the disks.
 - While the disks are mounted, the commands that use the index or the account are refused: run `tgdisk unmount` first. `ls` and `disks` remain possible.
 - The disks mount even without a network. Folders and contents already in the cache stay readable, the rest gives an error after 30 s.

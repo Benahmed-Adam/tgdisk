@@ -31,15 +31,28 @@ void write(std::ofstream& out, View bytes, const fs::path& file) {
     check(out, file);
 }
 
-// Writes the next frames of `source` to a block, and returns their hash table.
-Bytes write_block(std::ifstream& source, const fs::path& block, const BlockFooter& footer) {
+void load_hashes(Index& index, BlockStore& data, File& file, std::uint32_t block_index) {
+    auto& block = file.blocks[block_index];
+    if (!block.frame_hashes.empty()) return;
+    block.frame_hashes = read_hashes(data, block, file.file_id, block_index, Priority::interactive);
+    index.set_frame_hashes(block.uid, block.frame_hashes);
+}
+
+void check_staged(Index& index, const TgPath& path) {
+    const auto entry = index.stat(path);
+    if (entry && !index.staged(entry->ino).empty())
+        throw Error(std::format("{} is still waiting to be sent: mount the disk and try again once it is done", path.str()));
+}
+
+}  // namespace
+
+Bytes write_block(const std::function<void(std::span<std::byte>)>& next, const fs::path& block, const BlockFooter& footer) {
     std::ofstream out(block, std::ios::binary | std::ios::trunc);
     Bytes hashes;
     Bytes frame;
     for (auto left = footer.data_size; left > 0; left -= frame.size()) {
         frame.resize(std::min<std::uint64_t>(left, FrameCodec::frame_payload));
-        source.read(reinterpret_cast<char*>(frame.data()), static_cast<std::streamsize>(frame.size()));
-        if (!source) throw Error("local file unreadable or shortened during the upload");
+        next(frame);
         const auto hash = blake3({frame});
         hashes.insert(hashes.end(), hash.begin(), hash.end());
         write(out, frame, block);
@@ -50,16 +63,7 @@ Bytes write_block(std::ifstream& source, const fs::path& block, const BlockFoote
     return hashes;
 }
 
-void load_hashes(Index& index, BlockStore& data, File& file, std::uint32_t block_index) {
-    auto& block = file.blocks[block_index];
-    if (!block.frame_hashes.empty()) return;
-    block.frame_hashes = read_hashes(data, block, file.file_id, block_index, Priority::interactive);
-    index.set_frame_hashes(block.uid, block.frame_hashes);
-}
-
-}  // namespace
-
-// shortcut: an interrupted upload starts again from the first block; resuming will come with persistent staging (milestone 4).
+// shortcut: an interrupted upload starts again from the first block; copy into the mounted disk to resume it.
 void put_file(Index& index, BlockStore& data, MetaLog& meta, const fs::path& local, const TgPath& remote,
               const PutOptions& options) {
     if (!fs::is_regular_file(local)) throw Error(std::format("{} is not a file", utf8(local)));
@@ -69,10 +73,12 @@ void put_file(Index& index, BlockStore& data, MetaLog& meta, const fs::path& loc
         if (index.exists(folder) && !index.is_directory(folder))
             throw Error(std::format("{} is not a folder", folder.str()));
     }
+    check_staged(index, remote);
     sync(index, meta);
+    check_writer(index, options.writer);
 
-    fs::remove_all(options.staging);
-    fs::create_directories(options.staging);
+    fs::remove_all(options.temporary);
+    fs::create_directories(options.temporary);
     std::ifstream source(local, std::ios::binary);
     if (!source) throw Error(std::format("cannot read {}", utf8(local)));
     const auto mtime = mtime_ns(local);
@@ -83,13 +89,17 @@ void put_file(Index& index, BlockStore& data, MetaLog& meta, const fs::path& loc
         throw Error(std::format("not enough room: {} needed, {} free. \"tgdisk set\" makes the disk larger", size_text(file.size),
                                 size_text(options.capacity - std::min(used, options.capacity))));
 
+    const auto next = [&](std::span<std::byte> frame) {
+        source.read(reinterpret_cast<char*>(frame.data()), static_cast<std::streamsize>(frame.size()));
+        if (!source) throw Error("local file unreadable or shortened during the upload");
+    };
     const auto block_payload = std::uint64_t{options.frames_per_block} * FrameCodec::frame_payload;
     const auto block_count = static_cast<std::uint32_t>((file.size + block_payload - 1) / block_payload);
     for (std::uint32_t i = 0; i < block_count; ++i) {
         BlockRef block{random_id(), 0, std::min(file.size - i * block_payload, block_payload), {}};
-        const auto staged = options.staging / (hex(block.uid) + ".bin");
+        const auto staged = options.temporary / (hex(block.uid) + ".bin");
         block.frame_hashes =
-            write_block(source, staged, {file.file_id, static_cast<std::uint64_t>(file.gen), i, block_count, block.data_size});
+            write_block(next, staged, {file.file_id, static_cast<std::uint64_t>(file.gen), i, block_count, block.data_size});
         if (i < previous.blocks.size() && previous.blocks[i].frame_hashes == block.frame_hashes &&
             previous.blocks[i].data_size == block.data_size) {
             block = previous.blocks[i];
@@ -109,6 +119,7 @@ void put_file(Index& index, BlockStore& data, MetaLog& meta, const fs::path& loc
 }
 
 void get_file(Index& index, BlockStore& data, const TgPath& remote, const fs::path& local) {
+    check_staged(index, remote);
     auto file = index.file(remote);
     if (!file) throw Error(std::format("{}: no such file", remote.str()));
     if (fs::exists(local)) throw Error(std::format("{} already exists", utf8(local)));

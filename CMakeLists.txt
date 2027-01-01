@@ -21,9 +21,11 @@ add_library(tgdisk_core STATIC
   src/core/config.cpp
   src/core/file_system.cpp
   src/core/frames.cpp
+  src/core/maintenance.cpp
   src/core/path.cpp
   src/core/transfer.cpp
   src/core/types.cpp
+  src/core/uploader.cpp
   src/index/database.cpp
   src/index/index.cpp
   src/meta/journal.cpp

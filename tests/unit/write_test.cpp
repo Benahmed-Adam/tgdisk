@@ -1,0 +1,578 @@
+// Writing into a disk, without driver or network: staging, uploads, and recovery after a sudden stop.
+#include <atomic>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <future>
+#include <thread>
+
+#include "core/file_system.hpp"
+#include "core/maintenance.hpp"
+#include "machine.hpp"
+
+#include <windows.h>
+
+using namespace std::chrono_literals;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+constexpr auto block = 2 * frame;
+
+// A session of the disk, as the daemon opens it.
+struct Disk {
+    explicit Disk(Machine& machine, const Folder& channels, std::chrono::milliseconds quiet = 0ms, std::uint64_t staging = 1ull << 30,
+                  bool online = true)
+        : index(std::in_place, machine.index_file), data(channels.path / "data"), meta(channels.path / "meta"), limit(std::make_shared<StagingLimit>()) {
+        limit->max_bytes = staging;
+        limit->min_disk_free = 0;
+        core.emplace(*index, data, CacheOptions{machine.folder.path / "frames", 1ull << 30, 0, 5s}, 32,
+                     WriteOptions{machine.folder.path, machine.writer, machine.capacity, machine.frames_per_block, quiet, 0ms, limit});
+        if (online) core->start(meta);
+    }
+
+    static TgPath path(std::string_view text) { return TgPath::parse(text); }
+
+    Handle create(std::string_view name) {
+        const auto handle = core->create(path(name));
+        REQUIRE(handle);
+        return *handle;
+    }
+
+    Handle open(std::string_view name, OpenMode mode = OpenMode::write) {
+        const auto handle = core->open(path(name), mode);
+        REQUIRE(handle);
+        return *handle;
+    }
+
+    bool write(Handle handle, std::optional<std::uint64_t> offset, std::string_view text) {
+        const auto count = core->write(handle, offset, std::as_bytes(std::span(text)));
+        return count && *count == text.size();
+    }
+
+    // Like a program that saves a file whole.
+    void save(std::string_view name, std::string_view content) {
+        const auto handle = core->stat(path(name)) ? open(name) : create(name);
+        REQUIRE_FALSE(core->resize(handle, 0));
+        REQUIRE((content.empty() || write(handle, 0, content)));
+        core->close(handle);
+    }
+
+    std::string read(Handle handle) {
+        std::string out(64 * frame, '\0');
+        const auto count = core->read(handle, 0, std::as_writable_bytes(std::span(out)));
+        if (!count) return "error";
+        out.resize(*count);
+        return out;
+    }
+
+    std::string read(std::string_view name) {
+        const auto handle = open(name, OpenMode::read);
+        auto content = read(handle);
+        core->close(handle);
+        return content;
+    }
+
+    std::size_t staged_files(const Machine& machine) const {
+        return static_cast<std::size_t>(std::distance(fs::directory_iterator(machine.folder.path / "staging"), {}));
+    }
+
+    void end() {
+        core.reset();
+        index.reset();
+    }
+
+    // Waits until META knows everything.
+    void settle() {
+        for (int i = 0; i < 1000; ++i, std::this_thread::sleep_for(10ms)) {
+            const auto waiting = core->waiting();
+            if (waiting.files == 0 && waiting.operations == 0) return;
+        }
+        FAIL("still waiting: " << core->waiting().problem);
+    }
+
+    std::optional<Index> index;
+    LocalStore data;
+    LocalMetaLog meta;
+    std::shared_ptr<StagingLimit> limit;
+    std::optional<FileSystemCore> core;
+};
+
+View bytes(std::string_view text) { return std::as_bytes(std::span(text)); }
+
+// Blocks sent by `work`.
+template <class Work>
+std::size_t sent_by(Disk& disk, Work work) {
+    disk.settle();
+    const auto before = disk.data.list().get().size();
+    work();
+    disk.settle();
+    return disk.data.list().get().size() - before;
+}
+
+}  // namespace
+
+TEST_CASE("write: random changes give the same file as in memory, and only the blocks touched are sent") {
+    const Folder channels;
+    Machine machine(channels);
+    Disk disk(machine, channels);
+    std::string expected;
+    auto handle = disk.create("/a.bin");
+    for (int round = 0; round < 60; ++round) {
+        INFO("round " << round);
+        const auto offset = generator() % (expected.size() + 1000);
+        const auto text = random_content(1 + generator() % (round % 7 == 0 ? 3 * frame : 5000));
+        switch (generator() % 5) {
+            case 0:
+                expected.resize(generator() % (4 * frame));
+                REQUIRE_FALSE(disk.core->resize(handle, expected.size()));
+                break;
+            case 1:
+                REQUIRE(disk.write(handle, {}, text));
+                expected += text;
+                break;
+            default:
+                REQUIRE(disk.write(handle, offset, text));
+                expected.resize(std::max(expected.size(), offset + text.size()));
+                expected.replace(offset, text.size(), text);
+        }
+        CHECK(disk.core->stat(Disk::path("/a.bin"))->size == expected.size());
+        if (round % 10 != 9) continue;
+        REQUIRE((disk.read(handle) == expected));
+        disk.core->close(handle);
+        // Sometimes opened again while it is being sent, sometimes once it is only on DATA.
+        if (round % 20 == 9) disk.settle();
+        REQUIRE((disk.read("/a.bin") == expected));
+        handle = disk.open("/a.bin");
+    }
+    disk.core->close(handle);
+
+    disk.save("/a.bin", expected = random_content(3 * block + 10));
+    CHECK(sent_by(disk, [&] {
+              const auto again = disk.open("/a.bin");
+              CHECK(disk.write(again, block + 5, "changed"));
+              disk.core->close(again);
+          }) == 1);
+    expected.replace(block + 5, 7, "changed");
+    CHECK(sent_by(disk, [&] { disk.core->close(disk.open("/a.bin")); }) == 0);  // opened for nothing
+    CHECK((disk.read("/a.bin") == expected));
+    CHECK(disk.staged_files(machine) == 0);
+    CHECK(disk.limit->used == 0);
+    disk.end();
+    machine.rebuild();
+    CHECK((machine.get("/a.bin") == expected));
+    Index index(machine.index_file);
+    CHECK(verify(index, machine.data, true) == 0);
+}
+
+TEST_CASE("write: folders, renames, replacements and deletions survive a rebuild") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("published", "/old/doc.txt");
+    Disk disk(machine, channels, 50ms);
+    auto& core = *disk.core;
+    const auto path = [](std::string_view text) { return TgPath::parse(text); };
+    const auto file_id = disk.index->file(path("/old/doc.txt"))->file_id;
+
+    CHECK_FALSE(core.make_folder(path("/new")));
+    CHECK(core.make_folder(path("/NEW")) == Errc::exists);
+    CHECK(core.make_folder(path("/missing/a")) == Errc::not_found);
+    CHECK(core.create(path("/new")).error() == Errc::exists);
+    CHECK(core.create(path("/old/doc.txt/a")).error() == Errc::not_directory);
+
+    // Like Word: the new version is written next to the old one, then takes its place.
+    disk.save("/old/~temp.tmp", "version 2");
+    CHECK(core.rename(path("/old/~temp.tmp"), path("/old/doc.txt"), false) == Errc::exists);
+    CHECK_FALSE(core.rename(path("/old/~temp.tmp"), path("/old/doc.txt"), true));
+    CHECK(disk.read("/old/doc.txt") == "version 2");
+    // Same thing for a program that renames before closing.
+    const auto handle = disk.create("/late.tmp");
+    CHECK(disk.write(handle, 0, "vers"));
+    CHECK_FALSE(core.rename(path("/late.tmp"), path("/old/doc.txt"), true));
+    CHECK(disk.write(handle, 4, "ion 3"));
+    CHECK(core.stat(path("/old/doc.txt"))->size == 9);
+    core.close(handle);
+    CHECK(disk.read("/old/doc.txt") == "version 3");
+    disk.settle();
+    CHECK(disk.index->file(path("/old/doc.txt"))->file_id == file_id);  // a generation of the same file
+    CHECK(disk.index->file(path("/old/doc.txt"))->gen == 2);
+
+    disk.save("/one.txt", "1");
+    disk.save("/two.txt", "2");
+    disk.settle();
+    const auto reader = disk.open("/two.txt", OpenMode::read);
+    CHECK_FALSE(core.rename(path("/one.txt"), path("/two.txt"), true));
+    CHECK(disk.read("/two.txt") == "1");
+    CHECK(disk.read(reader) == "2");  // opened before
+    core.close(reader);
+    disk.save("/new/three.txt", "3");
+    CHECK_FALSE(core.rename(path("/new"), path("/old/Moved"), false));
+    CHECK(core.rename(path("/old"), path("/old/Moved/old"), false) == Errc::not_supported);
+    CHECK(core.rename(path("/old"), path("/two.txt"), true) == Errc::exists);
+    CHECK_FALSE(core.rename(path("/two.txt"), path("/TWO.txt"), false));  // only the case
+    CHECK(core.remove(path("/old/Moved")) == Errc::not_empty);
+    disk.save("/never.txt", "sent or not");
+    CHECK_FALSE(core.remove(path("/never.txt")));
+    CHECK_FALSE(core.set_mtime(core.stat(path("/TWO.txt"))->ino, 1'600'000'000'000'000'000));
+    disk.save("/gone.txt", "x");
+    disk.settle();
+    CHECK_FALSE(core.remove(path("/gone.txt")));
+    disk.settle();
+    CHECK(disk.limit->used == 0);
+    CHECK(disk.staged_files(machine) == 0);
+    disk.end();
+
+    const auto tree = machine.tree();
+    CHECK(tree == "/old 0\n/old/Moved 0\n/old/Moved/three.txt 1\n/old/doc.txt 9\n/TWO.txt 1\n");
+    machine.rebuild();
+    CHECK(machine.tree() == tree);
+    CHECK(Index(machine.index_file).stat(path("/two.txt"))->mtime_ns == 1'600'000'000'000'000'000);
+    CHECK(machine.get("/old/doc.txt") == "version 3");
+}
+
+TEST_CASE("write: an upload gives way to what happens to its file") {
+    const Folder channels;
+    Machine machine(channels);
+    Disk disk(machine, channels);
+    std::promise<void> started, go;
+    std::atomic<bool> first = true;
+    disk.data.hook = [&](std::string_view operation) {
+        if (operation != "put" || !first.exchange(false)) return;
+        started.set_value();
+        go.get_future().wait();
+    };
+    disk.save("/a.txt", "first");
+    REQUIRE(started.get_future().wait_for(5s) == std::future_status::ready);
+    const int what = GENERATE(0, 1, 2);
+    std::string expected;
+    if (what == 0) disk.save("/a.txt", expected = "second");
+    if (what == 1) REQUIRE_FALSE(disk.core->remove(Disk::path("/a.txt")));
+    if (what == 2) {
+        REQUIRE_FALSE(disk.core->rename(Disk::path("/a.txt"), Disk::path("/b.txt"), false));
+        expected = "first";
+    }
+    go.set_value();
+    disk.settle();
+    disk.end();
+    machine.rebuild();
+    CHECK(machine.tree() == (what == 0 ? "/a.txt 6\n" : what == 1 ? "" : "/b.txt 5\n"));
+    if (what != 1) CHECK(machine.get(what == 0 ? "/a.txt" : "/b.txt") == expected);
+}
+
+TEST_CASE("write: cuts are tried again, without sending a block twice") {
+    const Folder channels;
+    Machine machine(channels);
+    Disk disk(machine, channels);
+    std::atomic<int> cuts = 0;
+    const std::string when = GENERATE("put", "put:sent");
+    disk.data.hook = [&](std::string_view operation) {
+        if (operation == when && cuts++ == 0) throw Error("cut");
+    };
+    disk.save("/a.txt", "content");
+    disk.settle();
+    CHECK(cuts > 0);
+    CHECK(machine.sent() == 1);
+    CHECK(disk.read("/a.txt") == "content");
+}
+
+TEST_CASE("write: the sizes of the disk and of the staging are enforced") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.capacity = 100;
+    Disk disk(machine, channels, 1h, 60);
+    auto& core = *disk.core;
+    const auto a = disk.create("/a");
+    CHECK(disk.write(a, 0, std::string(50, 'a')));
+    CHECK(core.write(a, 50, bytes(std::string(11, 'a'))).error() == Errc::no_space);
+    CHECK(core.resize(a, 61) == Errc::no_space);
+    CHECK(core.stat(Disk::path("/a"))->size == 50);
+    CHECK(*core.write(a, 45, bytes(std::string(20, 'b')), false) == 5);
+    core.close(a);
+    CHECK(disk.limit->used == 50);
+    disk.limit->max_bytes = 1000;
+    CHECK(*core.stored() == 50);
+    const auto b = disk.create("/b");
+    CHECK(disk.write(b, 0, std::string(50, 'b')));
+    CHECK(*core.stored() == 100);
+    CHECK(core.write(b, {}, bytes("c")).error() == Errc::no_space);
+    CHECK_FALSE(core.resize(b, 10));
+    CHECK(*core.stored() == 60);
+    core.close(b);
+    CHECK_FALSE(core.remove(Disk::path("/a")));
+    CHECK(*core.stored() == 10);
+    CHECK(disk.limit->used == 10);
+}
+
+TEST_CASE("write: refused when another computer writes, until takeover") {
+    const Folder channels;
+    Machine first(channels);
+    Machine second(channels);
+    first.put("1", "/a.txt");
+    second.rebuild();
+    {
+        Disk disk(second, channels);
+        CHECK_FALSE(disk.core->writable());
+        CHECK(disk.core->create(Disk::path("/b")).error() == Errc::read_only);
+        CHECK(disk.core->open(Disk::path("/a.txt"), OpenMode::write).error() == Errc::read_only);
+        CHECK(disk.core->remove(Disk::path("/a.txt")) == Errc::read_only);
+        CHECK(disk.core->rename(Disk::path("/a.txt"), Disk::path("/b"), true) == Errc::read_only);
+        CHECK_THAT(disk.core->waiting().problem, ContainsSubstring("takeover"));
+        CHECK(disk.read("/a.txt") == "1");
+    }
+    second.take_over();
+    {
+        // `first` has not heard of it, and changes the same file offline.
+        Disk offline(first, channels, 0ms, 1ull << 30, false);
+        offline.save("/a.txt", "from the first");
+        offline.save("/new.txt", "new");
+        Disk disk(second, channels);
+        disk.save("/a.txt", "from the second");
+        disk.settle();
+        offline.core->start(offline.meta);
+        for (int i = 0; i < 500 && offline.core->writable(); ++i) std::this_thread::sleep_for(10ms);
+        CHECK_FALSE(offline.core->writable());
+        CHECK(offline.read("/a.txt") == "from the first");
+    }
+    // Nothing is lost on either side.
+    first.rebuild();
+    first.take_over();
+    Disk disk(first, channels);
+    disk.settle();
+    CHECK(disk.read("/a.txt") == "from the second");
+    CHECK(disk.read("/a (recovered).txt") == "from the first");
+    CHECK(disk.read("/new.txt") == "new");
+}
+
+TEST_CASE("write: a rebuild keeps what was not sent, even without an index") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("sent", "/a.txt");
+    {
+        Disk disk(machine, channels, 1h);
+        disk.save("/a.txt", "changed");
+        disk.save("/b.txt", "new");
+    }
+    CHECK_THROWS_AS(machine.get("/a.txt"), Error);
+    CHECK_THROWS_AS(machine.put("other", "/a.txt"), Error);
+    SECTION("readable index") {
+        machine.rebuild();
+        Disk disk(machine, channels);
+        CHECK(disk.read("/a.txt") == "changed");
+        disk.settle();
+        CHECK(disk.read("/b.txt") == "new");
+    }
+    SECTION("lost index") {
+        for (const auto* suffix : {"", "-wal", "-shm"}) fs::remove(fs::path(machine.index_file) += suffix);
+        machine.rebuild();
+        std::vector<std::string> kept;
+        for (const auto& folder : fs::directory_iterator(machine.folder.path))
+            if (utf8(folder.path().filename()).starts_with("staging-lost-"))
+                for (const auto& file : fs::directory_iterator(folder)) kept.push_back(read_file(file));
+        std::ranges::sort(kept);
+        CHECK(kept == std::vector<std::string>{"changed", "new"});
+    }
+}
+
+TEST_CASE("gc erases what is old enough and nothing else, verify sees what is missing") {
+    const Folder channels;
+    Machine machine(channels);
+    const auto common = random_content(block);
+    machine.put(common + "1", "/a.bin");
+    machine.put(common + "2", "/a.bin");  // shares its first block
+    machine.put("deleted", "/b.txt");
+    machine.put("kept", "/c.txt");
+    write_file(machine.folder.path / "orphan", "x");
+    machine.data.put(random_id(), machine.folder.path / "orphan").get();
+    {
+        Disk disk(machine, channels);
+        CHECK_FALSE(disk.core->remove(Disk::path("/b.txt")));
+        disk.settle();
+    }
+    const auto collect = [&](std::uint32_t days, bool dry_run) {
+        Index index(machine.index_file);
+        return collect_garbage(index, machine.data, machine.meta, machine.writer, days, dry_run);
+    };
+    CHECK(machine.sent() == 6);
+    CHECK(collect(7, false).expired == 0);
+    CHECK(machine.sent() == 6);
+    std::this_thread::sleep_for(1100ms);  // the dates of the messages are in seconds
+    CHECK(collect(0, true).expired == 2);
+    CHECK(collect(0, true).orphans == 1);
+    CHECK(machine.sent() == 6);
+    CHECK(collect(0, false).expired == 2);
+    CHECK(machine.sent() == 3);
+    CHECK(collect(0, false).expired == 0);
+    CHECK(verify(*std::make_unique<Index>(machine.index_file), machine.data, true) == 0);
+    machine.rebuild();
+    CHECK((machine.get("/a.bin") == common + "2"));
+    CHECK(machine.get("/c.txt") == "kept");
+
+    Index rebuilt(machine.index_file);
+    const auto last = machine.data.list().get().back();
+    flip_byte(channels.path / "data" / std::format("{:012}-{}.bin", last.id, hex(last.uid)), 0);
+    CHECK(verify(rebuilt, machine.data, false) == 0);
+    CHECK(verify(rebuilt, machine.data, true) == 1);
+    machine.data.remove(std::vector{last.id}).get();
+    CHECK(verify(rebuilt, machine.data, false) == 1);
+}
+
+namespace {
+
+// Steps of the process that gets killed. What it has finished is written to a file, as a user would remember it.
+void crash_child(const fs::path& channels_folder, const fs::path& folder, const Id& writer, int last_step, int delay_us) {
+    std::atomic<int> steps = 0;
+    const auto step = [&] {
+        if (++steps == last_step) TerminateProcess(GetCurrentProcess(), 9);
+    };
+    std::thread killer;
+    if (delay_us > 0) {
+        killer = std::thread([&] {
+            std::this_thread::sleep_for(std::chrono::microseconds(delay_us));
+            TerminateProcess(GetCurrentProcess(), 9);
+        });
+        killer.detach();
+    }
+    LocalFile done(folder / "done", true);
+    std::uint64_t position = 0;
+    const auto finished = [&](std::string_view what) {
+        done.write(position, std::as_bytes(std::span(what)));
+        position += what.size();
+        step();
+    };
+    const auto path = [](std::string_view text) { return TgPath::parse(text); };
+    const auto write = [&](FileSystemCore& core, Handle handle, std::uint64_t offset, const std::string& text) {
+        core.write(handle, offset, std::as_bytes(std::span(text)));
+        step();
+    };
+
+    Index index(folder / "index.db");
+    LocalStore data(channels_folder / "data");
+    LocalMetaLog meta(channels_folder / "meta");
+    data.hook = meta.hook = [&](std::string_view) { step(); };
+    const auto limit = std::make_shared<StagingLimit>();
+    limit->min_disk_free = 0;
+    FileSystemCore core(index, data, {folder / "frames", 1ull << 30, 0}, 32,
+                        WriteOptions{folder, writer, 1ull << 40, 1, 0ms, 0ms, limit});
+    core.start(meta);
+
+    const auto fresh = *core.create(path("/new.bin"));
+    write(core, fresh, 0, std::string(frame, 'n'));
+    write(core, fresh, frame, std::string(10, 'n'));
+    core.close(fresh);
+    finished("N");
+    const auto old = *core.open(path("/old.bin"), OpenMode::write);
+    write(core, old, 3, "XX");
+    write(core, old, frame, "YY");
+    core.close(old);
+    finished("O");
+    const auto temporary = *core.create(path("/doc.tmp"));
+    write(core, temporary, 0, "document 2");
+    core.close(temporary);
+    step();
+    core.rename(path("/doc.tmp"), path("/doc.txt"), true);
+    finished("D");
+    core.remove(path("/gone.txt"));
+    finished("G");
+    core.make_folder(path("/folder"));
+    core.rename(path("/moved.txt"), path("/folder/moved.txt"), false);
+    finished("M");
+    for (int i = 0; i < 500; ++i, std::this_thread::sleep_for(10ms)) {
+        const auto waiting = core.waiting();
+        if (waiting.files == 0 && waiting.operations == 0) break;
+    }
+    finished("S");
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
+int run_child(const Folder& channels, const Machine& machine, int last_step, int delay_us) {
+    SetEnvironmentVariableW(L"TGDISK_CRASH", std::format(L"{}|{}|{}|{}|{}", channels.path.wstring(), machine.folder.path.wstring(),
+                                                         fs::path(hex(machine.writer)).wstring(), last_step, delay_us).c_str());
+    std::wstring command = L"\"" + (program_folder() / "tgdisk_tests.exe").wstring() + L"\" [.crash-child]";
+    STARTUPINFOW startup{.cb = sizeof(startup)};
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    PROCESS_INFORMATION process{};
+    REQUIRE(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process));
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return static_cast<int>(code);
+}
+
+// Kills the child, then checks that the next session finds all that was finished, and sends it. True if it was killed.
+bool crash(int last_step, int delay_us) {
+    INFO("step " << last_step << ", after " << delay_us << " us");
+    const Folder channels;
+    Machine machine(channels);
+    machine.frames_per_block = 1;
+    const std::string old(frame + 100, 'o');
+    machine.put(old, "/old.bin");
+    machine.put("document 1", "/doc.txt");
+    machine.put("gone", "/gone.txt");
+    machine.put("moved", "/moved.txt");
+    const auto code = run_child(channels, machine, last_step, delay_us);
+    REQUIRE((code == 0 || code == 9));
+    const auto log = machine.folder.path / "done";
+    const auto done = fs::exists(log) ? read_file(log) : std::string();
+    INFO("finished: " << done);
+
+    std::string tree;
+    {
+        Disk disk(machine, channels);
+        auto& core = *disk.core;
+        disk.settle();
+        const auto exists = [&](std::string_view name) { return static_cast<bool>(core.stat(Disk::path(name))); };
+        const auto has = [&](char what) { return done.find(what) != std::string::npos; };
+        auto changed = old;
+        changed.replace(3, 2, "XX").replace(frame, 2, "YY");
+
+        if (has('N') || exists("/new.bin")) CHECK((disk.read("/new.bin") == std::string(frame + 10, 'n')));
+        const auto now = disk.read("/old.bin");
+        CHECK((now == changed || (!has('O') && now == old)));
+        const auto document = disk.read("/doc.txt");
+        CHECK((document == "document 2" || (!has('D') && document == "document 1")));
+        CHECK((!exists("/gone.txt") || !has('G')));
+        CHECK(exists("/moved.txt") != exists("/folder/moved.txt"));
+        if (has('M')) CHECK(exists("/folder/moved.txt"));
+        CHECK(disk.staged_files(machine) == 0);
+        CHECK(disk.limit->used == 0);
+    }
+    CHECK(Index(machine.index_file).pending().empty());
+    tree = machine.tree();
+    machine.rebuild();
+    CHECK(machine.tree() == tree);
+    Index index(machine.index_file);
+    CHECK(verify(index, machine.data, true) == 0);
+    return code == 9;
+}
+
+}  // namespace
+
+TEST_CASE("the process that gets killed", "[.crash-child]") {
+    std::wstring text(4096, L'\0');
+    text.resize(GetEnvironmentVariableW(L"TGDISK_CRASH", text.data(), static_cast<DWORD>(text.size())));
+    REQUIRE_FALSE(text.empty());
+    std::vector<fs::path> fields;
+    for (std::size_t begin = 0; begin <= text.size();) {
+        const auto end = std::min(text.find(L'|', begin), text.size());
+        fields.emplace_back(text.substr(begin, end - begin));
+        begin = end + 1;
+    }
+    REQUIRE(fields.size() == 5);
+    crash_child(fields[0], fields[1], parse_id(utf8(fields[2])).value(), std::stoi(utf8(fields[3])), std::stoi(utf8(fields[4])));
+}
+
+TEST_CASE("sudden stop: the process killed at each step of a write loses no closed file", "[crash-steps]") {
+    int step = 1;
+    while (crash(step, 0)) ++step;
+    CHECK(step > 30);  // otherwise the steps are no longer followed
+}
+
+TEST_CASE("sudden stop: the process killed at any moment loses no closed file", "[crash-any]") {
+    std::mt19937 random(7);
+    int killed = 0;
+    for (int i = 0; i < 40; ++i) killed += crash(0, 1 + static_cast<int>(random() % 300'000));
+    CHECK(killed > 5);
+}

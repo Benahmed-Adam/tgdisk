@@ -25,7 +25,7 @@ std::vector<StoredBlock> LocalStore::scan() const {
         MessageId id = 0;
         std::from_chars(name.data(), name.data() + dash, id);
         const auto uid = parse_id(std::string_view(name).substr(std::min(dash + 1, name.size())));
-        if (uid && id > 0) blocks.push_back({*uid, id});
+        if (uid && id > 0) blocks.push_back({*uid, id, mtime_ns(entry.path()) / 1'000'000'000});
     }
     std::ranges::sort(blocks, {}, &StoredBlock::id);
     return blocks;
@@ -87,7 +87,11 @@ Task<std::vector<StoredBlock>> LocalStore::list() {
 LocalMetaLog::LocalMetaLog(fs::path folder) : folder_(std::move(folder)) { fs::create_directories(folder_); }
 
 Task<void> LocalMetaLog::append(const std::string& name, const std::string& segment) {
-    return defer([=, this] { write_file(folder_ / name, segment); });
+    return defer([=, this] {
+        hook("append");
+        write_file(folder_ / name, segment);
+        hook("append:sent");
+    });
 }
 
 Task<std::vector<std::string>> LocalMetaLog::segments(std::size_t limit) {

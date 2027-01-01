@@ -1,16 +1,21 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <vector>
 
+#include "codec/block.hpp"
 #include "index/index.hpp"
 #include "transport/block_store.hpp"
 
 namespace tgdisk {
 
+// Writes a whole block to `out`, asking `next` for its frames in order, and returns their hash table.
+Bytes write_block(const std::function<void(std::span<std::byte>)>& next, const std::filesystem::path& out, const BlockFooter& footer);
+
 struct PutOptions {
-    std::filesystem::path staging;  // folder emptied at each upload
+    std::filesystem::path temporary;  // folder emptied at each upload
     std::uint32_t frames_per_block;
     Id writer;
     std::uint64_t capacity = std::numeric_limits<std::uint64_t>::max();  // size chosen for the disk

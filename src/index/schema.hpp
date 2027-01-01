@@ -59,6 +59,34 @@ CREATE TABLE journal (
   record    BLOB NOT NULL,
   published INTEGER NOT NULL DEFAULT 0
 );
+)",
+                                              R"(
+DROP TABLE working_copies;
+
+CREATE TABLE staged (                    -- contents waiting to be sent, newer than the current generation
+  file     TEXT PRIMARY KEY,             -- name in the staging folder
+  ino      INTEGER NOT NULL REFERENCES inodes(ino) ON DELETE CASCADE,
+  complete INTEGER NOT NULL,             -- 0 as long as a program may still be writing to it
+  size     INTEGER NOT NULL,             -- as of the last close
+  mtime_ns INTEGER NOT NULL,
+  ready_ns INTEGER NOT NULL,             -- when it may be sent
+  UNIQUE (ino, complete)
+);
+
+CREATE TABLE staged_blocks (             -- blocks of these contents already sent, or about to be
+  ino          INTEGER NOT NULL REFERENCES inodes(ino) ON DELETE CASCADE,
+  block_index  INTEGER NOT NULL,
+  block_uid    BLOB NOT NULL,
+  message_id   INTEGER NOT NULL,         -- 0 until the upload is confirmed
+  data_size    INTEGER NOT NULL,
+  frame_hashes BLOB NOT NULL,
+  PRIMARY KEY (ino, block_index)
+);
+
+CREATE INDEX journal_pending ON journal(seq) WHERE published = 0;
+
+ALTER TABLE generations ADD COLUMN obsolete_ns INTEGER;
+UPDATE generations SET obsolete_ns = unixepoch() * 1000000000 WHERE state = 'OBSOLETE';
 )"};
 
 }  // namespace tgdisk

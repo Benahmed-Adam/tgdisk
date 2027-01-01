@@ -1,5 +1,6 @@
 #include "platform/platform.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <format>
@@ -11,8 +12,6 @@
 #include <windows.h>
 
 #include <aclapi.h>
-
-#include "core/types.hpp"
 
 namespace fs = std::filesystem;
 
@@ -45,6 +44,89 @@ ProcessLock::ProcessLock(const fs::path& file) {
 }
 
 ProcessLock::~ProcessLock() { CloseHandle(reinterpret_cast<HANDLE>(handle_)); }
+
+namespace {
+
+[[noreturn]] void fail(const char* what) {
+    const auto code = GetLastError();
+    throw std::system_error(static_cast<int>(code), std::system_category(), what);
+}
+
+HANDLE native(std::intptr_t handle) { return reinterpret_cast<HANDLE>(handle); }
+
+OVERLAPPED at(std::uint64_t offset) {
+    OVERLAPPED position{};
+    position.Offset = static_cast<DWORD>(offset);
+    position.OffsetHigh = static_cast<DWORD>(offset >> 32);
+    return position;
+}
+
+constexpr std::size_t largest_transfer = 64 << 20;  // a DWORD would limit it to 4 GB
+
+}  // namespace
+
+LocalFile::LocalFile(const fs::path& file, bool create) {
+    const HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                      create ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) fail("staging file");
+    handle_ = reinterpret_cast<std::intptr_t>(handle);
+}
+
+LocalFile::~LocalFile() {
+    if (handle_ != -1) CloseHandle(native(handle_));
+}
+
+std::size_t LocalFile::read(std::uint64_t offset, std::span<std::byte> out) const {
+    std::size_t done = 0;
+    while (done < out.size()) {
+        auto position = at(offset + done);
+        DWORD count = 0;
+        const auto size = static_cast<DWORD>(std::min(out.size() - done, largest_transfer));
+        if (!ReadFile(native(handle_), out.data() + done, size, &count, &position)) {
+            if (GetLastError() == ERROR_HANDLE_EOF) break;
+            fail("reading the staging file");
+        }
+        if (count == 0) break;
+        done += count;
+    }
+    return done;
+}
+
+void LocalFile::write(std::uint64_t offset, View bytes) {
+    while (!bytes.empty()) {
+        auto position = at(offset);
+        DWORD count = 0;
+        const auto size = static_cast<DWORD>(std::min(bytes.size(), largest_transfer));
+        if (!WriteFile(native(handle_), bytes.data(), size, &count, &position)) fail("writing the staging file");
+        bytes = bytes.subspan(count);
+        offset += count;
+    }
+}
+
+void LocalFile::resize(std::uint64_t size) {
+    FILE_END_OF_FILE_INFO end{};
+    end.EndOfFile.QuadPart = static_cast<LONGLONG>(size);
+    if (!SetFileInformationByHandle(native(handle_), FileEndOfFileInfo, &end, sizeof(end))) fail("resizing the staging file");
+}
+
+void LocalFile::flush() {
+    if (!FlushFileBuffers(native(handle_))) fail("flushing the staging file");
+}
+
+std::uint64_t LocalFile::size() const {
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(native(handle_), &size)) fail("staging file");
+    return static_cast<std::uint64_t>(size.QuadPart);
+}
+
+Id machine_id(const fs::path& data_dir) {
+    const auto file = data_dir / "machine_id";
+    if (!fs::exists(file)) write_file(file, hex(random_id()));
+    const auto id = parse_id(read_file(file));
+    if (!id) throw Error(std::format("{} is damaged", utf8(file)));
+    return *id;
+}
 
 void make_private(const fs::path& folder) {
     alignas(TOKEN_USER) std::byte user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];

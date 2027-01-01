@@ -8,6 +8,7 @@
 #include <set>
 
 #include "codec/block.hpp"
+#include "index/schema.hpp"
 #include "machine.hpp"
 
 using namespace tgdisk;
@@ -110,7 +111,7 @@ TEST_CASE("a byte damaged on DATA is detected") {
     flip_byte(block, GENERATE(as<std::size_t>(), 0, frame + 2, frame + 10, frame + 5 + 64 + 20));
     machine.rebuild();
     CHECK_THROWS_AS(machine.get("/a.bin"), Error);
-    CHECK(fs::is_empty(machine.folder.path / "staging"));
+    CHECK(fs::is_empty(machine.folder.path / "upload"));
     CHECK_FALSE(fs::exists(machine.folder.path / "copy.tgdisk-part"));
 }
 
@@ -138,9 +139,13 @@ TEST_CASE("two machines never create two competing journals") {
     CHECK_THROWS_MATCHES(second.put("2", "/b.txt"), Error, behind);
     CHECK(second.sent() == 1);
     second.rebuild();
+    const auto other = MessageMatches(ContainsSubstring("takeover"));
+    CHECK_THROWS_MATCHES(second.put("2", "/b.txt"), WriteRefused, other);
+    second.take_over();
     second.put("2", "/b.txt");
     CHECK_THROWS_MATCHES(first.put("3", "/c.txt"), Error, behind);
     first.rebuild();
+    first.take_over();
     first.put("3", "/c.txt");
     CHECK(first.tree() == "/a.txt 1\n/b.txt 1\n/c.txt 1\n");
 }
@@ -214,7 +219,7 @@ TEST_CASE("segment published but confirmation lost") {
         Lossy meta(channels.path / "meta");
         Index index(machine.index_file);
         CHECK_THROWS_AS(put_file(index, machine.data, meta, file, TgPath::parse("/a.txt"),
-                                 {machine.folder.path / "staging", 2, machine.writer}),
+                                 {machine.folder.path / "upload", 2, machine.writer}),
                         Error);
         CHECK(index.pending().size() == 1);
     }
@@ -277,6 +282,27 @@ TEST_CASE("name conflicts and existing local files") {
     Index index(machine.index_file);
     CHECK_THROWS_AS(get_file(index, machine.data, TgPath::parse("/a.txt"), local), Error);
     CHECK(read_file(local) == "to keep");
+}
+
+TEST_CASE("an index written by version 1 is updated with its contents") {
+    const Folder folder;
+    const auto file = folder.path / "index.db";
+    {
+        const auto db = open_database(file);
+        execute(db.get(), migrations[0]);
+        execute(db.get(), R"(
+            PRAGMA user_version = 1;
+            INSERT INTO inodes VALUES (2, 1, 'a.txt', 'a.txt', 2, 0, 5, 6, x'00112233445566778899aabbccddeeff', 2);
+            INSERT INTO generations VALUES (x'00112233445566778899aabbccddeeff', 1, 3, 'OBSOLETE', 5);
+            INSERT INTO generations VALUES (x'00112233445566778899aabbccddeeff', 2, 4, 'PUBLISHED', 6);
+            INSERT INTO blocks VALUES (x'10112233445566778899aabbccddeeff', 1, 3, x'');
+            INSERT INTO generation_blocks VALUES (x'00112233445566778899aabbccddeeff', 1, 0, x'10112233445566778899aabbccddeeff');)");
+    }
+    Index index(file);
+    CHECK(index.stat(TgPath::parse("/a.txt"))->size == 4);
+    CHECK(index.staged().empty());
+    CHECK(index.expired_blocks(now_ns() - 60'000'000'000).empty());  // kept for some days from now
+    CHECK(index.expired_blocks(now_ns() + 60'000'000'000).size() == 1);
 }
 
 TEST_CASE("an index written by a newer version is refused") {

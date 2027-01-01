@@ -25,10 +25,11 @@ std::string free_letter() {
 }
 
 struct Disk {
-    explicit Disk(Machine& machine, const Folder& channels)
+    explicit Disk(Machine& machine, const Folder& channels, std::optional<WriteOptions> write = {})
         : index(machine.index_file),
           data(channels.path / "data"),
-          core(index, data, {machine.folder.path / "frames", 1ull << 30, 0}),
+          meta(channels.path / "meta"),
+          core(index, data, {machine.folder.path / "frames", 1ull << 30, 0}, 32, std::move(write)),
           mount(mount_disk(core, letter, "Café", size)) {}
 
     fs::path path(std::string_view name) const { return fs::path(letter + '/') / name; }
@@ -37,6 +38,7 @@ struct Disk {
     std::string letter = free_letter();
     Index index;
     LocalStore data;
+    LocalMetaLog meta;
     FileSystemCore core;
     std::unique_ptr<Mount> mount;
 };
@@ -87,7 +89,6 @@ TEST_CASE("disk: folders, names and properties") {
     REQUIRE(GetVolumeInformationW(root.c_str(), label, 64, nullptr, nullptr, &flags, system, 64));
     CHECK(label == std::wstring(L"Café"));
     CHECK(system == std::wstring(L"tgdisk"));
-    CHECK((flags & FILE_READ_ONLY_VOLUME) != 0);
     CHECK(GetDriveTypeW(root.c_str()) == DRIVE_FIXED);
 
     ULARGE_INTEGER total{}, available{};
@@ -194,4 +195,151 @@ TEST_CASE("disk: letter already taken, then given back on unmount") {
     CHECK_FALSE(fs::exists(disk.path("a.txt")));
     disk.mount = mount_disk(disk.core, disk.letter, "tgdisk", disk.size);
     CHECK(read_file(disk.path("a.txt")) == "a");
+}
+
+namespace {
+
+WriteOptions writing(const Machine& machine) {
+    auto limit = std::make_shared<StagingLimit>();
+    limit->min_disk_free = 0;
+    return {machine.folder.path, machine.writer, 1ull << 40, 2, std::chrono::milliseconds(0), std::chrono::milliseconds(0), limit};
+}
+
+std::wstring native(const fs::path& path) { return fs::path(path).make_preferred().wstring(); }
+
+void settle(Disk& disk) {
+    for (int i = 0; i < 1000; ++i, std::this_thread::sleep_for(std::chrono::milliseconds(10))) {
+        const auto waiting = disk.core.waiting();
+        if (waiting.files == 0 && waiting.operations == 0) return;
+    }
+    FAIL("still waiting: " << disk.core.waiting().problem);
+}
+
+}  // namespace
+
+TEST_CASE("disk: files are copied, replaced, renamed and deleted with the Windows functions") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("original", "/folder/a.txt");
+    const auto big = random_content(5 * frame + 123);
+    const auto source = machine.folder.path / "big.bin";
+    write_file(source, big);
+    {
+        Disk disk(machine, channels, writing(machine));
+        disk.core.start(disk.meta);
+
+        // Like Explorer, with its dates and attributes.
+        SetFileAttributesW(source.c_str(), FILE_ATTRIBUTE_READONLY);
+        REQUIRE(CopyFileW(source.c_str(), native(disk.path("Café.bin")).c_str(), TRUE));
+        SetFileAttributesW(source.c_str(), FILE_ATTRIBUTE_NORMAL);
+        CHECK(GetLastError() == 0);
+        CHECK(fs::file_size(disk.path("Café.bin")) == big.size());
+        CHECK(mtime_ns(disk.path("Café.bin")) / 100 == mtime_ns(source) / 100);
+        CHECK((read_file(disk.path("Café.bin")) == big));
+        CHECK_FALSE(CopyFileW(source.c_str(), native(disk.path("Café.bin")).c_str(), TRUE));
+        CHECK(GetLastError() == ERROR_FILE_EXISTS);
+        settle(disk);
+        CHECK((read_file(disk.path("Café.bin")) == big));  // from DATA this time
+
+        {
+            const auto file = CreateFileW(native(disk.path("FOLDER/A.TXT")).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            alignas(FILE_NAME_INFO) std::byte space[1024]{};
+            auto& name = *reinterpret_cast<FILE_NAME_INFO*>(space);
+            CHECK(GetFileInformationByHandleEx(file, FileNameInfo, &name, sizeof(space)));
+            CHECK(std::wstring(name.FileName, name.FileNameLength / sizeof(WCHAR)) == L"\\folder\\a.txt");
+            CloseHandle(file);
+        }
+
+        // Like Notepad: the file is opened, written over, then cut.
+        {
+            std::fstream file(disk.path("folder/a.txt"), std::ios::binary | std::ios::in | std::ios::out);
+            file << "new";
+        }
+        fs::resize_file(disk.path("folder/a.txt"), 3);
+        CHECK(read_file(disk.path("folder/a.txt")) == "new");
+
+        // Like Word: a temporary file takes the place of the document, which becomes a backup.
+        write_file(disk.path("folder/new.tmp"), "version 3");
+        REQUIRE(ReplaceFileW(native(disk.path("folder/a.txt")).c_str(), native(disk.path("folder/new.tmp")).c_str(),
+                             native(disk.path("folder/backup.txt")).c_str(), 0, nullptr, nullptr));
+        CHECK(read_file(disk.path("folder/a.txt")) == "version 3");
+        CHECK(read_file(disk.path("folder/backup.txt")) == "new");
+
+        fs::create_directories(disk.path("one/two"));
+        CHECK(MoveFileExW(native(disk.path("folder/backup.txt")).c_str(), native(disk.path("one/two/b.txt")).c_str(), 0));
+        write_file(disk.path("one/two/c.txt"), "c");
+        CHECK(MoveFileExW(native(disk.path("one/two/c.txt")).c_str(), native(disk.path("one/two/b.txt")).c_str(), MOVEFILE_REPLACE_EXISTING));
+        CHECK(read_file(disk.path("one/two/b.txt")) == "c");
+        CHECK(MoveFileW(native(disk.path("one")).c_str(), native(disk.path("ONE")).c_str()));
+        CHECK(names(disk.path("")) == std::vector<std::string>{"Café.bin", "ONE", "folder"});
+
+        CHECK_FALSE(RemoveDirectoryW(native(disk.path("ONE/two")).c_str()));
+        CHECK(GetLastError() == ERROR_DIR_NOT_EMPTY);
+        CHECK(DeleteFileW(native(disk.path("ONE/two/b.txt")).c_str()));
+        CHECK_FALSE(fs::exists(disk.path("ONE/two/b.txt")));
+        CHECK(fs::remove_all(disk.path("ONE")) == 2);
+
+        // Through a memory mapping, which writes late.
+        {
+            const auto file = CreateFileW(native(disk.path("mapped.bin")).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+            REQUIRE(file != INVALID_HANDLE_VALUE);
+            const auto mapping = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, 100'000, nullptr);
+            REQUIRE(mapping != nullptr);
+            auto* view = static_cast<char*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0));
+            REQUIRE(view != nullptr);
+            std::fill_n(view, 100'000, 'm');
+            UnmapViewOfFile(view);
+            CloseHandle(mapping);
+            CloseHandle(file);
+        }
+        CHECK((read_file(disk.path("mapped.bin")) == std::string(100'000, 'm')));
+
+        // More than the disk can hold: refused from the start, as Explorer asks for the whole size first.
+        disk.mount->resize(20 * frame);
+        {
+            const auto file = CreateFileW(native(disk.path("huge.bin")).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            REQUIRE(file != INVALID_HANDLE_VALUE);
+            LARGE_INTEGER size{};
+            size.QuadPart = 30 * frame;
+            CHECK(SetFilePointerEx(file, size, nullptr, FILE_BEGIN));
+            CHECK_FALSE(SetEndOfFile(file));
+            CHECK(GetLastError() == ERROR_DISK_FULL);
+            CloseHandle(file);
+        }
+        CHECK_FALSE(fs::exists(disk.path("huge.bin")));
+        settle(disk);
+    }
+    CHECK(machine.tree() == "/folder 0\n/folder/a.txt 9\n/Café.bin 5243003\n/mapped.bin 100000\n");
+    const auto tree = machine.tree();
+    machine.rebuild();
+    CHECK(machine.tree() == tree);
+    CHECK((machine.get("/Café.bin") == big));
+    CHECK((machine.get("/mapped.bin") == std::string(100'000, 'm')));
+}
+
+TEST_CASE("disk: several programs write at once") {
+    const Folder channels;
+    Machine machine(channels);
+    std::vector<std::string> contents;
+    for (int i = 0; i < 8; ++i) contents.push_back(random_content(frame / 2 + i * 100'000));
+    {
+        Disk disk(machine, channels, writing(machine));
+        disk.core.start(disk.meta);
+        std::vector<std::future<void>> writers;
+        for (std::size_t i = 0; i < contents.size(); ++i)
+            writers.push_back(std::async(std::launch::async, [&, i] {
+                const auto folder = disk.path(std::to_string(i));
+                fs::create_directory(folder);
+                for (int file = 0; file < 5; ++file) write_file(folder / (std::to_string(file) + ".bin"), contents[i]);
+                fs::remove(folder / "0.bin");
+                fs::rename(folder / "1.bin", folder / "last.bin");
+            }));
+        for (auto& writer : writers) CHECK_NOTHROW(writer.get());
+        settle(disk);
+    }
+    machine.rebuild();
+    for (std::size_t i = 0; i < contents.size(); ++i) {
+        CHECK(Index(machine.index_file).list(TgPath::parse('/' + std::to_string(i))).size() == 4);
+        CHECK((machine.get('/' + std::to_string(i) + "/last.bin") == contents[i]));
+    }
 }

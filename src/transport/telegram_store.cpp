@@ -161,7 +161,7 @@ struct TelegramClient::Session {
         int seconds = 0;
         if (error.code_ == 429 && error.message_.starts_with(prefix))
             std::from_chars(error.message_.data() + prefix.size(), error.message_.data() + error.message_.size(), seconds);
-        if (error.code_ == 401) throw Error("Telegram session revoked or account closed: run \"tgdisk login\" again");
+        if (error.code_ == 401) throw WriteRefused("Telegram session revoked or account closed: run \"tgdisk login\" again");
         if (seconds <= 0) throw Error(std::format("Telegram: {} ({})", error.message_, error.code_));
         spdlog::warn("Telegram imposes a wait of {} s", seconds);
         resume_at = std::max(resume_at, Clock::now() + std::chrono::seconds(seconds));
@@ -581,7 +581,7 @@ Task<std::vector<StoredBlock>> TelegramStore::list() {
         client_->session_->history(chat_id_, [&](const td_api::message& message) {
             const auto text = caption(message);
             if (text.starts_with(caption_prefix))
-                if (const auto uid = parse_id(text.substr(caption_prefix.size()))) blocks.push_back({*uid, message.id_});
+                if (const auto uid = parse_id(text.substr(caption_prefix.size()))) blocks.push_back({*uid, message.id_, message.date_});
             return true;
         });
         return blocks;

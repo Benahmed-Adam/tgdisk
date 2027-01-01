@@ -5,6 +5,11 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include <map>
+#include <optional>
+#include <set>
+
+#include "platform/platform.hpp"
 
 namespace fs = std::filesystem;
 
@@ -34,40 +39,60 @@ void rename_database(const fs::path& from, const fs::path& to) {
 
 }  // namespace
 
-void commit_file(Index& index, const TgPath& path, const File& file, std::int64_t mtime_ns, const Id& writer) {
-    const auto now =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const auto record = [&](std::string_view op, const TgPath& target, std::string_view fields) {
-        const auto head = index.head();
-        // Nothing to escape: TgPath refuses quotes, backslashes and control characters.
-        index.apply(std::format(R"({{"seq":{},"prev":"{}","writer":"{}","op":"{}","path":"{}","time_ns":{}{}}})",
-                                head.seq + 1, head.hash, hex(writer), op, target.str(), now, fields),
-                    false);
-    };
-    index.transaction([&] {
-        TgPath folder;
-        for (std::size_t i = 0; i + 1 < path.names.size(); ++i) {
-            folder.names.push_back(path.names[i]);
-            if (!index.exists(folder)) record("mkdir", folder, "");
-        }
-        std::string blocks;
-        for (const auto& block : file.blocks)
-            blocks += std::format(R"({}{{"uid":"{}","msg":{},"size":{}}})", blocks.empty() ? "" : ",", hex(block.uid),
-                                  block.message_id, block.data_size);
-        record("publish", path,
-               std::format(R"(,"mtime_ns":{},"file_id":"{}","gen":{},"size":{},"blocks":[{}])", mtime_ns,
-                           hex(file.file_id), file.gen, file.size, blocks));
-        for (const auto& block : file.blocks) index.set_frame_hashes(block.uid, block.frame_hashes);
-    });
+std::int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-void sync(Index& index, MetaLog& meta) {
+void record(Index& index, std::string_view op, const TgPath& path, std::string_view fields, const Id& writer) {
+    const auto head = index.head();
+    // Nothing to escape: TgPath refuses quotes, backslashes and control characters.
+    index.apply(std::format(R"({{"seq":{},"prev":"{}","writer":"{}","op":"{}","path":"{}","time_ns":{}{}}})", head.seq + 1,
+                            head.hash, hex(writer), op, path.str(), now_ns(), fields),
+                false);
+}
+
+void record_file(Index& index, const TgPath& path, const File& file, std::int64_t mtime_ns, const Id& writer) {
+    TgPath folder;
+    for (std::size_t i = 0; i + 1 < path.names.size(); ++i) {
+        folder.names.push_back(path.names[i]);
+        if (!index.exists(folder)) record(index, "mkdir", folder, "", writer);
+    }
+    std::string blocks;
+    for (const auto& block : file.blocks)
+        blocks += std::format(R"({}{{"uid":"{}","msg":{},"size":{}}})", blocks.empty() ? "" : ",", hex(block.uid),
+                              block.message_id, block.data_size);
+    record(index, "publish", path,
+           std::format(R"(,"mtime_ns":{},"file_id":"{}","gen":{},"size":{},"blocks":[{}])", mtime_ns, hex(file.file_id),
+                       file.gen, file.size, blocks),
+           writer);
+    for (const auto& block : file.blocks) index.set_frame_hashes(block.uid, block.frame_hashes);
+}
+
+void commit_file(Index& index, const TgPath& path, const File& file, std::int64_t mtime_ns, const Id& writer) {
+    index.transaction([&] { record_file(index, path, file, mtime_ns, writer); });
+}
+
+void check_writer(Index& index, const Id& writer) {
+    if (index.writer().value_or(writer) != writer)
+        throw WriteRefused("another computer was the last to write to this disk: if it has finished, run \"tgdisk takeover\" here");
+}
+
+void take_over(Index& index, MetaLog& meta, const Id& writer) {
+    std::mutex mutex;
+    catch_up(index, mutex, meta);
+    if (index.writer().value_or(writer) != writer)
+        index.transaction([&] { record(index, "takeover", {}, "", writer); });
+    sync(index, meta);
+}
+
+void sync(Index& index, std::mutex& mutex, MetaLog& meta) {
     const auto last = meta.segments(1).get();
     const auto records = last.empty() ? std::vector<std::string>() : lines(last.back());
+    std::unique_lock lock(mutex);
     // META may hold records still pending here, if the confirmation of their upload was lost.
     const auto remote = records.empty() ? 0 : index.seq_of(records.back()).value_or(-1);
     if (remote < index.published_seq())
-        throw Error("the local index no longer matches META: run \"tgdisk rebuild\"");
+        throw WriteRefused("the local index no longer matches META: run \"tgdisk rebuild\"");
     index.mark_published(remote);
 
     const auto pending = index.pending();
@@ -75,8 +100,15 @@ void sync(Index& index, MetaLog& meta) {
     std::string segment;
     for (const auto& record : pending) segment += record + '\n';
     const auto end = remote + static_cast<std::int64_t>(pending.size());
+    lock.unlock();
     meta.append(std::format("{:012}-{:012}.jsonl", remote + 1, end), segment).get();
+    lock.lock();
     index.mark_published(end);
+}
+
+void sync(Index& index, MetaLog& meta) {
+    std::mutex mutex;
+    sync(index, mutex, meta);
 }
 
 std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta) {
@@ -89,27 +121,81 @@ std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta) {
         // Go back to a known record, so that what follows chains on to it.
         if (segments.size() == limit && !records.empty() && !index.seq_of(records.front())) continue;
         const auto before = index.head().seq;
-        index.transaction([&] {
-            for (const auto& record : records) index.apply(record, true);
-        });
+        try {
+            index.transaction([&] {
+                for (const auto& record : records) index.apply(record, true);
+            });
+        } catch (const Error& error) {
+            throw WriteRefused(std::format("{}. Another computer has written at the same time: run \"tgdisk rebuild\"", error.what()));
+        }
         return index.head().seq - before;
     }
 }
 
+namespace {
+
+// Brings to the fresh index what only the old one knows: files waiting to be sent, and files sent whose publication on META
+// never happened.
+void keep_unsent(Index& old, Index& fresh) {
+    std::map<std::int64_t, std::int64_t> inodes;  // from the old index to the fresh one
+    const auto files = fresh.files();
+    fresh.transaction([&] {
+        for (auto staged : old.staged()) {
+            const auto path = old.path(staged.ino).value();
+            if (!inodes.contains(staged.ino)) {
+                const auto base = old.file(staged.ino);
+                const auto same = std::ranges::find_if(files, [&](const auto& file) {
+                    return base && file.second.file_id == base->file_id && file.second.gen == base->gen;
+                });
+                // Changed elsewhere in the meantime: both versions are kept.
+                inodes[staged.ino] = same != files.end()
+                                         ? same->first
+                                         : fresh.add_unsent(fresh.free_path(path, base.has_value()), random_id(), staged.mtime_ns);
+            }
+            staged.ino = inodes[staged.ino];
+            fresh.stage(staged);
+            spdlog::info("{} is still waiting to be sent, as {}", path.str(), fresh.path(staged.ino).value().str());
+        }
+    });
+    std::set<std::string> lost;
+    for (const auto& record : old.pending()) lost.insert(record);
+    for (const auto& [ino, file] : old.files()) {
+        const auto publication = std::ranges::find_if(lost, [&](const std::string& record) {
+            return record.find(std::format(R"("file_id":"{}","gen":{},)", hex(file.file_id), file.gen)) != std::string::npos;
+        });
+        if (publication == lost.end()) continue;
+        if (std::ranges::any_of(files, [&](const auto& other) { return other.second.file_id == file.file_id; })) continue;
+        const auto path = fresh.free_path(old.path(ino).value(), false);
+        commit_file(fresh, path, file, old.stat(ino).value().mtime_ns, old.writer().value());
+        spdlog::info("{} was sent but not published, kept as {}", old.path(ino).value().str(), path.str());
+        lost.erase(publication);
+    }
+    for (const auto& record : lost) spdlog::warn("operation never published, to be done again: {}", record);
+}
+
+// Without an index, the files waiting to be sent have lost their names: they are put aside, never deleted.
+void set_aside(const fs::path& staging) {
+    if (!fs::exists(staging) || fs::is_empty(staging)) return;
+    const auto aside = staging.parent_path() / std::format("staging-lost-{}", now_ns() / 1'000'000'000);
+    fs::rename(staging, aside);
+    spdlog::warn("files never sent are in {}: their names are lost with the old index", utf8(aside));
+}
+
+}  // namespace
+
 // shortcut: reads all of META again, without checkpoints; add them before the journal reaches a few thousand segments.
 void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
+    std::optional<Index> old;
     if (fs::exists(index_file)) {
         try {
-            Index old(index_file);
-            try {
-                sync(old, meta);
-            } catch (const Error&) {
-                // Expected: the index lags behind META, which is why it is being rebuilt.
-            }
-            for (const auto& record : old.pending())
-                spdlog::warn("operation never published, to be done again: {}", record);
+            old.emplace(index_file);
+            old->check();
+            sync(*old, meta);
+        } catch (const WriteRefused&) {
+            // Expected: the index lags behind META, which is why it is being rebuilt.
         } catch (const Error& error) {
             spdlog::warn("unreadable old index: {}", error.what());
+            old.reset();
         }
     }
 
@@ -126,7 +212,10 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
         });
         missing = index.block_uids();
         spdlog::info("{} operations replayed", index.head().seq);
+        if (old) keep_unsent(*old, index);
+        else set_aside(index_file.parent_path() / "staging");
     }
+    old.reset();
     rename_database(index_file, previous);
     rename_database(fresh, index_file);
 

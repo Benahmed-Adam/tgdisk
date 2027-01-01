@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include "core/config.hpp"
+#include "core/maintenance.hpp"
 #include "core/transfer.hpp"
 #include "meta/journal.hpp"
 #include "platform/local_socket.hpp"
@@ -25,15 +26,6 @@ namespace {
 std::string ask(std::string_view question, bool secret) {
     std::cerr << question << ": " << std::flush;
     return read_line(secret);
-}
-
-// Identifier of this machine in the journal. Outside the index, to survive a rebuild.
-Id machine_id(const fs::path& data_dir) {
-    const auto file = data_dir / "machine_id";
-    if (!fs::exists(file)) write_file(file, hex(random_id()));
-    const auto id = parse_id(read_file(file));
-    if (!id) throw Error(std::format("{} is damaged", utf8(file)));
-    return *id;
 }
 
 // Everything the commands share.
@@ -266,9 +258,9 @@ int main(int argc, char** argv) {
     auto* new_size = set->add_option("--size", size, "New size, such as 500MB, 100GB or 2TB");
     auto* new_letter = set->add_option("--letter", disk.letter, "New drive letter, such as T:");
     auto* disks = app.add_subcommand("disks", "Lists the disks");
-    auto* mount_disks = app.add_subcommand("mount", "Mounts all the disks, read-only");
+    auto* mount_disks = app.add_subcommand("mount", "Mounts all the disks");
     auto* unmount = app.add_subcommand("unmount", "Unmounts all the disks");
-    auto* status = app.add_subcommand("status", "Shows the connection, the mounted disks and the cache");
+    auto* status = app.add_subcommand("status", "Shows the connection, the mounted disks and what is still to be sent");
 
     const auto on_disk = [&](const char* name, const char* description) {
         auto* command = app.add_subcommand(name, description);
@@ -286,6 +278,12 @@ int main(int argc, char** argv) {
     auto* ls = on_disk("ls", "Lists a folder");
     ls->add_option("remote", remote);
     auto* rebuild_index = on_disk("rebuild", "Rebuilds the index from META");
+    bool deep = false, dry_run = false;
+    auto* check = on_disk("verify", "Checks that every file is complete on Telegram");
+    check->add_flag("--deep", deep, "Downloads everything to check the contents too");
+    auto* gc = on_disk("gc", "Erases from Telegram the files deleted or replaced long enough ago");
+    gc->add_flag("--dry-run", dry_run, "Only says what would be erased");
+    auto* takeover = on_disk("takeover", "Lets this computer write to a disk last used on another one");
     auto* bench_disk = on_disk("bench", "Measures throughput and seek latency in a file already uploaded");
     bench_disk->add_option("remote", remote)->required();
     CLI11_PARSE(app, argc, argv);
@@ -317,6 +315,12 @@ int main(int argc, char** argv) {
         if (*mount_disks) {
             mount(context, socket, config_file);
             return 0;
+        }
+        if (*unmount) {
+            // Otherwise the user could believe that everything is on Telegram.
+            const auto before = ask_server(socket, "status").value_or("");
+            if (before.find("waiting to be sent") != std::string::npos)
+                std::cout << "Some files are not on Telegram yet. They stay on this computer, and leave at the next mount.\n";
         }
         if (*unmount || *status) {
             const auto answer = ask_server(socket, *unmount ? "stop" : "status");
@@ -358,11 +362,24 @@ int main(int argc, char** argv) {
             return 0;
         }
         Index index(index_file);
-        if (*put) {
+        const auto writer = machine_id(config.data_dir);
+        if (*check) {
+            const auto damaged = verify(index, *stores.data, deep);
+            if (damaged > 0) throw Error(std::format("{} damaged file{}", damaged, damaged == 1 ? "" : "s"));
+            std::cout << "Every file is complete.\n";
+        } else if (*gc) {
+            const auto found = collect_garbage(index, *stores.data, *stores.meta, writer, config.retention_days, dry_run);
+            std::cout << std::format("{} {} block{} of deleted or replaced files and {} of interrupted uploads.\n",
+                                     dry_run ? "To erase:" : "Erased:", found.expired, found.expired == 1 ? "" : "s", found.orphans);
+        } else if (*takeover) {
+            take_over(index, *stores.meta, writer);
+            std::cout << std::format("This computer can now write to \"{}\". Do not use the other one before unmounting here.\n",
+                                     target.name);
+        } else if (*put) {
             const fs::path file = local;
             if (remote.ends_with('/') || index.is_directory(TgPath::parse(remote))) remote += '/' + utf8(file.filename());
             put_file(index, *stores.data, *stores.meta, file, TgPath::parse(remote),
-                     {context.folder(target) / "staging", config.frames_per_block, machine_id(config.data_dir), target.size});
+                     {context.folder(target) / "upload", config.frames_per_block, writer, target.size});
         } else if (*get) {
             const auto path = TgPath::parse(remote);
             fs::path file = local;

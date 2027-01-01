@@ -43,6 +43,11 @@ void run(const Config& config, const fs::path& config_file, const std::string& l
     std::shared_ptr<TelegramClient> client;
     if (local_store.empty()) client = std::make_shared<TelegramClient>(config.data_dir / "session", config.cache_dir);
 
+    const auto limit = std::make_shared<StagingLimit>();
+    limit->max_bytes = config.staging_max_bytes;
+    limit->min_disk_free = config.min_disk_free;
+    const auto writer = machine_id(config.data_dir);
+
     std::vector<std::unique_ptr<Disk>> disks;
     for (const auto& disk_config : config.disks) {
         auto& disk = *disks.emplace_back(std::make_unique<Disk>());
@@ -62,7 +67,13 @@ void run(const Config& config, const fs::path& config_file, const std::string& l
             disk.core.emplace(*disk.index, *disk.data,
                               CacheOptions{config.cache_dir / "disks" / name, config.cache_max_bytes / config.disks.size(),
                                            config.min_disk_free},
-                              config.prefetch_frames);
+                              config.prefetch_frames,
+                              WriteOptions{.folder = config.data_dir / "disks" / name,
+                                           .writer = writer,
+                                           .capacity = disk.config.size,
+                                           .frames_per_block = config.frames_per_block,
+                                           .quiet = std::chrono::seconds(config.quiet_seconds),
+                                           .limit = limit});
             disk.mount = mount_disk(*disk.core, disk.config.letter, disk.config.name, disk.config.size);
             spdlog::info("{} mounted on {}", disk.config.name, disk.config.letter);
         } catch (const std::exception& error) {
@@ -109,15 +120,8 @@ void run(const Config& config, const fs::path& config_file, const std::string& l
         } catch (const std::exception& error) {
             spdlog::error("disks of the account: {}", error.what());
         }
-        for (const auto& disk : disks) {
-            if (!disk->mount) continue;
-            try {
-                const auto added = disk->core->catch_up(*disk->meta);
-                spdlog::info("{}: {} operations received from META", disk->config.name, added);
-            } catch (const std::exception& error) {
-                report(disk->error, error.what());
-            }
-        }
+        for (const auto& disk : disks)
+            if (disk->mount) disk->core->start(*disk->meta);
     });
 
     const auto describe = [&] {
@@ -131,7 +135,14 @@ void run(const Config& config, const fs::path& config_file, const std::string& l
             text += std::format("{}  {}: ", disk->config.letter, disk->config.name);
             if (disk->mount) {
                 const auto used = disk->core->stored();
-                text += std::format("{} used of {}, read-only\n", used ? size_text(*used) : "?", size_text(disk->config.size));
+                text += std::format("{} used of {}{}\n", used ? size_text(*used) : "?", size_text(disk->config.size),
+                                    disk->core->writable() ? "" : ", read-only");
+                const auto waiting = disk->core->waiting();
+                const auto count = [](auto number, std::string_view what) { return std::format("{} {}{}", number, what, number == 1 ? "" : "s"); };
+                if (waiting.files > 0 || waiting.operations > 0)
+                    text += std::format("    waiting to be sent: {} ({}), {}\n", count(waiting.files, "file"), size_text(waiting.bytes),
+                                        count(waiting.operations, "change"));
+                if (!waiting.problem.empty()) text += std::format("    {}\n", waiting.problem);
                 cached += disk->core->cached();
             }
             if (!disk->error.empty()) text += std::format("{}{}\n", disk->mount ? "    " : "not mounted, ", disk->error);

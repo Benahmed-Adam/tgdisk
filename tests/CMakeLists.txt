@@ -8,11 +8,14 @@ add_executable(tgdisk_tests
   unit/path_test.cpp
   unit/telegram_test.cpp
   unit/transfer_test.cpp
+  unit/write_test.cpp
   ${PROJECT_SOURCE_DIR}/src/transport/telegram_store.cpp)
 target_link_libraries(tgdisk_tests PRIVATE tgdisk_core Catch2::Catch2WithMain Td::tdapi)
 target_compile_definitions(tgdisk_tests PRIVATE TGDISK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
-add_test(NAME unit COMMAND tgdisk_tests "~[256mib]")
+add_test(NAME unit COMMAND tgdisk_tests "~[256mib]~[crash-steps]~[crash-any]")
+add_test(NAME sudden_stop_steps COMMAND tgdisk_tests "[crash-steps]")
+add_test(NAME sudden_stop_any COMMAND tgdisk_tests "[crash-any]")
 add_test(NAME blocks_256mib COMMAND tgdisk_tests "[256mib]")
 add_test(NAME cli COMMAND ${CMAKE_COMMAND} -DTGDISK=$<TARGET_FILE:tgdisk> -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli
                           -P ${CMAKE_CURRENT_SOURCE_DIR}/cli.cmake)

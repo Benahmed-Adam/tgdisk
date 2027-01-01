@@ -22,8 +22,8 @@ constexpr ULONG threads = 32;
 
 struct Node {
     TgPath path;
-    Entry entry;
-    Handle handle = 0;         // files
+    Entry entry;              // as of the opening
+    Handle handle = 0;        // files
     PVOID listing = nullptr;  // folders
 };
 
@@ -36,6 +36,10 @@ NTSTATUS to_status(Errc error) {
         case Errc::not_found: return STATUS_OBJECT_NAME_NOT_FOUND;
         case Errc::not_directory: return STATUS_NOT_A_DIRECTORY;
         case Errc::is_directory: return STATUS_FILE_IS_A_DIRECTORY;
+        case Errc::exists: return STATUS_OBJECT_NAME_COLLISION;
+        case Errc::not_empty: return STATUS_DIRECTORY_NOT_EMPTY;
+        case Errc::no_space: return STATUS_DISK_FULL;
+        case Errc::not_supported: return STATUS_NOT_SUPPORTED;
         case Errc::read_only: return STATUS_MEDIA_WRITE_PROTECTED;
         case Errc::bad_handle: return STATUS_INVALID_HANDLE;
         case Errc::io: break;
@@ -51,6 +55,8 @@ TgPath to_path(PCWSTR name) {
 
 // Tenths of a microsecond since 1601.
 UINT64 to_filetime(std::int64_t ns) { return static_cast<UINT64>(ns / 100 + 116'444'736'000'000'000); }
+
+std::int64_t from_filetime(UINT64 time) { return (static_cast<std::int64_t>(time) - 116'444'736'000'000'000) * 100; }
 
 void describe(const Entry& entry, FSP_FSCTL_FILE_INFO& info) {
     info = {};
@@ -69,14 +75,16 @@ void describe(const Entry& entry, FSP_FSCTL_FILE_INFO& info) {
 class WinFspMount : public Mount {
 public:
     WinFspMount(FileSystemCore& core, const std::string& point, const std::string& label, std::uint64_t size)
-        : core_(core), label_(std::filesystem::path(label).wstring()), size_(size) {
+        : core_(core), label_(std::filesystem::path(label).wstring()) {
+        core_.set_capacity(size);
         label_.resize(std::min(label_.size(), std::size(FSP_FSCTL_VOLUME_INFO{}.VolumeLabel)));
         if (!NT_SUCCESS(FspLoad(nullptr)))
             throw Error("WinFsp is not installed: https://github.com/winfsp/winfsp/releases/latest");
         // Windows answers "access denied" for the letter of a real drive: better to say why.
         const bool letter = point.size() == 2 && point[1] == ':';
         if (letter && letter_in_use(point[0])) already_used(point);
-        build_security();
+        build_security(L"FRFX", readable_);
+        build_security(L"FA", writable_);
 
         FSP_FSCTL_VOLUME_PARAMS params{};
         params.SectorSize = allocation_unit;
@@ -85,8 +93,6 @@ public:
         params.FileInfoTimeout = 1000;
         params.CasePreservedNames = 1;
         params.UnicodeOnDisk = 1;
-        params.PersistentAcls = 1;
-        params.ReadOnlyVolume = 1;
         params.PostCleanupWhenModifiedOnly = 1;
         params.FlushAndPurgeOnCleanup = 1;
         params.UmFileContextIsUserContext2 = 1;
@@ -96,15 +102,18 @@ public:
             FSP_FILE_SYSTEM_INTERFACE table{};
             table.GetVolumeInfo = get_volume_info;
             table.GetSecurityByName = get_security_by_name;
-            // WinFsp opens nothing if these two are missing, even on a read-only volume.
-            table.Create = [](FSP_FILE_SYSTEM*, PWSTR, UINT32, UINT32, UINT32, PSECURITY_DESCRIPTOR, UINT64, PVOID*,
-                              FSP_FSCTL_FILE_INFO*) -> NTSTATUS { return STATUS_MEDIA_WRITE_PROTECTED; };
-            table.Overwrite = [](FSP_FILE_SYSTEM*, PVOID, UINT32, BOOLEAN, UINT64, FSP_FSCTL_FILE_INFO*) -> NTSTATUS {
-                return STATUS_MEDIA_WRITE_PROTECTED;
-            };
+            table.Create = create;
+            table.Overwrite = overwrite;
+            table.Write = write;
+            table.Flush = flush;
+            table.SetBasicInfo = set_basic_info;
+            table.SetFileSize = set_file_size;
+            table.CanDelete = can_delete;
+            table.Rename = rename;
+            table.Cleanup = cleanup;
             // Without it, Windows reports a successful permission change.
-            table.SetSecurity = [](FSP_FILE_SYSTEM*, PVOID, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR) -> NTSTATUS {
-                return STATUS_MEDIA_WRITE_PROTECTED;
+            table.SetSecurity = [](FSP_FILE_SYSTEM* disk, PVOID, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR) -> NTSTATUS {
+                return self(disk).core_.writable() ? STATUS_INVALID_DEVICE_REQUEST : STATUS_MEDIA_WRITE_PROTECTED;
             };
             table.Open = open;
             table.Close = close;
@@ -134,12 +143,13 @@ public:
         release();
     }
 
-    void resize(std::uint64_t size) override { size_ = size; }
+    void resize(std::uint64_t size) override { core_.set_capacity(size); }
 
 private:
     void release() {
         if (disk_) FspFileSystemDelete(disk_);
-        LocalFree(security_);
+        LocalFree(readable_.descriptor);
+        LocalFree(writable_.descriptor);
     }
 
     void check(NTSTATUS status, const std::string& what) {
@@ -148,17 +158,22 @@ private:
         throw Error(std::format("{}: {}", what, message(status)));
     }
 
-    // Read for the user of the session, nothing for the others.
-    void build_security() {
+    struct Security {
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        ULONG size = 0;
+    };
+
+    // `rights` for the user of the session, nothing for the others.
+    void build_security(const wchar_t* rights, Security& security) {
         alignas(TOKEN_USER) std::byte user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
         DWORD size = 0;
         PWSTR sid = nullptr;
         bool done = GetTokenInformation(GetCurrentProcessToken(), TokenUser, user, sizeof(user), &size) &&
                     ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user)->User.Sid, &sid);
         if (done) {
-            const auto text = std::format(L"O:{0}G:{0}D:P(A;;FRFX;;;{0})", sid);
-            done = ConvertStringSecurityDescriptorToSecurityDescriptorW(text.c_str(), SDDL_REVISION_1, &security_,
-                                                                        &security_size_);
+            const auto text = std::format(L"O:{0}G:{0}D:P(A;;{1};;;{0})", sid, rights);
+            done = ConvertStringSecurityDescriptorToSecurityDescriptorW(text.c_str(), SDDL_REVISION_1,
+                                                                        &security.descriptor, &security.size);
             LocalFree(sid);
         }
         if (!done) throw Error(std::format("disk permissions: {}", std::system_category().message(GetLastError())));
@@ -189,10 +204,11 @@ private:
     }
 
     NTSTATUS copy_security(PSECURITY_DESCRIPTOR out, SIZE_T* size) const {
+        const auto& security = core_.writable() ? writable_ : readable_;
         const auto available = *size;
-        *size = security_size_;
-        if (available < security_size_) return STATUS_BUFFER_OVERFLOW;
-        if (out) std::memcpy(out, security_, security_size_);
+        *size = security.size;
+        if (available < security.size) return STATUS_BUFFER_OVERFLOW;
+        if (out) std::memcpy(out, security.descriptor, security.size);
         return STATUS_SUCCESS;
     }
 
@@ -200,7 +216,7 @@ private:
         const auto& label = self(disk).label_;
         const auto stored = self(disk).core_.stored();
         if (!stored) return to_status(stored.error());
-        const std::uint64_t size = self(disk).size_;
+        const std::uint64_t size = self(disk).core_.capacity();
         info->TotalSize = size;
         info->FreeSize = size - std::min(*stored, size);
         info->VolumeLabelLength = static_cast<UINT16>(label.size() * sizeof(WCHAR));
@@ -221,7 +237,19 @@ private:
         });
     }
 
-    static NTSTATUS open(FSP_FILE_SYSTEM* disk, PWSTR name, UINT32, UINT32, PVOID* context, FSP_FSCTL_FILE_INFO* info) {
+    // Tells Windows the real case of the name. Without it, programs see it in capitals, and changing only the case of a name
+    // does nothing.
+    void give_name(std::int64_t ino, FSP_FSCTL_FILE_INFO* info) {
+        const auto path = core_.path(ino);
+        if (!path) return;
+        const auto name = std::filesystem::path(path->str()).make_preferred().wstring();
+        auto& opened = *FspFileSystemGetOpenFileInfo(info);
+        if (name.size() * sizeof(WCHAR) > opened.NormalizedNameSize) return;
+        std::ranges::copy(name, opened.NormalizedName);
+        opened.NormalizedNameSize = static_cast<UINT16>(name.size() * sizeof(WCHAR));
+    }
+
+    static NTSTATUS open(FSP_FILE_SYSTEM* disk, PWSTR name, UINT32, UINT32 access, PVOID* context, FSP_FSCTL_FILE_INFO* info) {
         return guard([&] {
             auto& core = self(disk).core_;
             auto path = to_path(name);
@@ -229,12 +257,126 @@ private:
             if (!entry) return self(disk).missing(path, entry.error());
             auto node = std::make_unique<Node>(Node{std::move(path), *entry});
             if (!entry->directory) {
-                const auto handle = core.open(node->path, OpenMode::read);
+                const bool write = (access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
+                const auto handle = core.open(node->path, write ? OpenMode::write : OpenMode::read);
                 if (!handle) return to_status(handle.error());
                 node->handle = *handle;
             }
             describe(node->entry, *info);
+            self(disk).give_name(node->entry.ino, info);
             *context = node.release();
+            return STATUS_SUCCESS;
+        });
+    }
+
+    // The attributes and permissions requested are ignored: tgdisk does not keep any.
+    static NTSTATUS create(FSP_FILE_SYSTEM* disk, PWSTR name, UINT32 options, UINT32, UINT32, PSECURITY_DESCRIPTOR, UINT64,
+                           PVOID* context, FSP_FSCTL_FILE_INFO* info) {
+        return guard([&] {
+            auto& core = self(disk).core_;
+            auto path = to_path(name);
+            Handle handle = 0;
+            if (options & FILE_DIRECTORY_FILE) {
+                if (const auto error = core.make_folder(path)) return self(disk).missing(path, *error);
+            } else {
+                const auto created = core.create(path);
+                if (!created) return self(disk).missing(path, created.error());
+                handle = *created;
+            }
+            const auto entry = core.stat(path);
+            if (!entry) {
+                core.close(handle);
+                return to_status(entry.error());
+            }
+            auto node = std::make_unique<Node>(Node{std::move(path), *entry, handle});
+            describe(node->entry, *info);
+            self(disk).give_name(node->entry.ino, info);
+            *context = node.release();
+            return STATUS_SUCCESS;
+        });
+    }
+
+    // Answers with the current state of the file, as Windows expects after each change.
+    NTSTATUS refresh(const Node& node, FSP_FSCTL_FILE_INFO* info) {
+        const auto ino = node.entry.directory ? Result(node.entry.ino) : core_.inode(node.handle);
+        const auto entry = ino ? core_.stat(*ino) : Result<Entry>(ino.error());
+        describe(entry ? *entry : node.entry, *info);  // once deleted, a file keeps its last known state
+        return STATUS_SUCCESS;
+    }
+
+    NTSTATUS answer(Status error, PVOID context, FSP_FSCTL_FILE_INFO* info) {
+        return error ? to_status(*error) : refresh(*static_cast<Node*>(context), info);
+    }
+
+    static NTSTATUS overwrite(FSP_FILE_SYSTEM* disk, PVOID context, UINT32, BOOLEAN, UINT64, FSP_FSCTL_FILE_INFO* info) {
+        return self(disk).answer(self(disk).core_.resize(static_cast<Node*>(context)->handle, 0), context, info);
+    }
+
+    static NTSTATUS set_file_size(FSP_FILE_SYSTEM* disk, PVOID context, UINT64 size, BOOLEAN allocation, FSP_FSCTL_FILE_INFO* info) {
+        auto& core = self(disk).core_;
+        const auto handle = static_cast<Node*>(context)->handle;
+        if (allocation) {
+            // Nothing is reserved ahead, but a smaller allocation cuts the file.
+            const auto ino = core.inode(handle);
+            const auto entry = ino ? core.stat(*ino) : Result<Entry>(ino.error());
+            if (!entry) return to_status(entry.error());
+            if (size >= entry->size) return self(disk).refresh(*static_cast<Node*>(context), info);
+        }
+        return self(disk).answer(core.resize(handle, size), context, info);
+    }
+
+    static NTSTATUS write(FSP_FILE_SYSTEM* disk, PVOID context, PVOID buffer, UINT64 offset, ULONG length, BOOLEAN at_end,
+                          BOOLEAN constrained, PULONG written, FSP_FSCTL_FILE_INFO* info) {
+        const auto count = self(disk).core_.write(static_cast<Node*>(context)->handle, at_end ? std::nullopt : std::optional(offset),
+                                                  {static_cast<const std::byte*>(buffer), length}, !constrained);
+        if (!count) return to_status(count.error());
+        *written = static_cast<ULONG>(*count);
+        return self(disk).refresh(*static_cast<Node*>(context), info);
+    }
+
+    // No context: the whole disk, whose closed files are already safe.
+    static NTSTATUS flush(FSP_FILE_SYSTEM* disk, PVOID context, FSP_FSCTL_FILE_INFO* info) {
+        if (!context) return STATUS_SUCCESS;
+        const auto& node = *static_cast<Node*>(context);
+        return self(disk).answer(node.entry.directory ? Status() : self(disk).core_.sync(node.handle), context, info);
+    }
+
+    // Only the modification date is kept. A refusal would stop the copy of a hidden or read-only file.
+    static NTSTATUS set_basic_info(FSP_FILE_SYSTEM* disk, PVOID context, UINT32, UINT64, UINT64, UINT64 mtime, UINT64,
+                                   FSP_FSCTL_FILE_INFO* info) {
+        auto& core = self(disk).core_;
+        const auto& node = *static_cast<Node*>(context);
+        if (!core.writable()) return STATUS_MEDIA_WRITE_PROTECTED;
+        if (mtime == 0) return self(disk).refresh(node, info);
+        const auto ino = node.entry.directory ? Result(node.entry.ino) : core.inode(node.handle);
+        return self(disk).answer(ino ? core.set_mtime(*ino, from_filetime(mtime)) : Status(ino.error()), context, info);
+    }
+
+    static NTSTATUS can_delete(FSP_FILE_SYSTEM* disk, PVOID, PWSTR name) {
+        return guard([&] {
+            const auto error = self(disk).core_.can_remove(to_path(name));
+            return error ? to_status(*error) : STATUS_SUCCESS;
+        });
+    }
+
+    static NTSTATUS rename(FSP_FILE_SYSTEM* disk, PVOID context, PWSTR from, PWSTR to, BOOLEAN replace) {
+        return guard([&] {
+            auto target = to_path(to);
+            if (const auto error = self(disk).core_.rename(to_path(from), target, replace)) {
+                // As on any Windows disk, a folder is never replaced.
+                if (*error == Errc::exists && replace) return STATUS_ACCESS_DENIED;
+                return self(disk).missing(target, *error);
+            }
+            static_cast<Node*>(context)->path = std::move(target);
+            return STATUS_SUCCESS;
+        });
+    }
+
+    static VOID cleanup(FSP_FILE_SYSTEM* disk, PVOID, PWSTR name, ULONG flags) {
+        if (!(flags & FspCleanupDelete)) return;
+        // Windows has no way to hear about a failure here. The core logs it, and the file stays.
+        guard([&] {
+            self(disk).core_.remove(to_path(name));
             return STATUS_SUCCESS;
         });
     }
@@ -253,9 +395,8 @@ private:
         return *count == 0 && length > 0 ? STATUS_END_OF_FILE : STATUS_SUCCESS;
     }
 
-    static NTSTATUS get_file_info(FSP_FILE_SYSTEM*, PVOID context, FSP_FSCTL_FILE_INFO* info) {
-        describe(static_cast<Node*>(context)->entry, *info);
-        return STATUS_SUCCESS;
+    static NTSTATUS get_file_info(FSP_FILE_SYSTEM* disk, PVOID context, FSP_FSCTL_FILE_INFO* info) {
+        return self(disk).refresh(*static_cast<Node*>(context), info);
     }
 
     static NTSTATUS get_security(FSP_FILE_SYSTEM* disk, PVOID, PSECURITY_DESCRIPTOR security, SIZE_T* size) {
@@ -296,10 +437,9 @@ private:
 
     FileSystemCore& core_;
     std::wstring label_;
-    std::atomic<std::uint64_t> size_;
     FSP_FILE_SYSTEM* disk_ = nullptr;
-    PSECURITY_DESCRIPTOR security_ = nullptr;
-    ULONG security_size_ = 0;
+    Security readable_;
+    Security writable_;
 };
 
 }  // namespace

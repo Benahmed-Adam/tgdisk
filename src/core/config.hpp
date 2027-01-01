@@ -23,7 +23,10 @@ struct Config {
     std::vector<DiskConfig> disks;
     std::uint32_t frames_per_block = 256;
     std::uint64_t cache_max_bytes = 20ull << 30;  // shared equally between the disks
+    std::uint64_t staging_max_bytes = 50ull << 30;  // files waiting to be sent, all disks together
     std::uint64_t min_disk_free = 5ull << 30;
+    std::uint32_t quiet_seconds = 5;     // between the closing of a file and its upload
+    std::uint32_t retention_days = 7;  // before "tgdisk gc" erases deleted files
     std::uint32_t prefetch_frames = 32;
     std::string log_level = "info";
 };

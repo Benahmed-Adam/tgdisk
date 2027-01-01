@@ -34,7 +34,7 @@ struct Machine {
         const auto file = folder.path / "source";
         write_file(file, content);
         Index index(index_file);
-        put_file(index, data, meta, file, TgPath::parse(remote), {folder.path / "staging", frames_per_block, writer, capacity});
+        put_file(index, data, meta, file, TgPath::parse(remote), {folder.path / "upload", frames_per_block, writer, capacity});
     }
 
     std::string get(std::string_view remote) {
@@ -43,6 +43,11 @@ struct Machine {
         Index index(index_file);
         get_file(index, data, TgPath::parse(remote), file);
         return read_file(file);
+    }
+
+    void take_over() {
+        Index index(index_file);
+        tgdisk::take_over(index, meta, writer);
     }
 
     void rebuild() { tgdisk::rebuild(index_file, meta, data); }

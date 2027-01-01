@@ -3,9 +3,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include "core/types.hpp"
 
 namespace tgdisk {
 
@@ -28,6 +32,34 @@ public:
 private:
     std::intptr_t handle_;
 };
+
+// Random access to a file, by several threads at once. It can be deleted or read by others in the meantime. Throws
+// std::system_error.
+class LocalFile {
+public:
+    LocalFile() = default;
+    LocalFile(const std::filesystem::path& file, bool create);  // `create` refuses an existing file
+    LocalFile(LocalFile&& other) noexcept : handle_(std::exchange(other.handle_, -1)) {}
+    LocalFile& operator=(LocalFile&& other) noexcept {
+        std::swap(handle_, other.handle_);
+        return *this;
+    }
+    ~LocalFile();
+
+    explicit operator bool() const { return handle_ != -1; }
+    // Number of bytes read, less than `out.size()` only at the end of the file.
+    std::size_t read(std::uint64_t offset, std::span<std::byte> out) const;
+    void write(std::uint64_t offset, View bytes);
+    void resize(std::uint64_t size);
+    void flush();  // the contents then survive a power cut
+    std::uint64_t size() const;
+
+private:
+    std::intptr_t handle_ = -1;  // INVALID_HANDLE_VALUE
+};
+
+// Identifier of this machine in the journals, created on first use. Outside the indexes, to survive a rebuild.
+Id machine_id(const std::filesystem::path& data_dir);
 
 // Reserves a folder, and what it contains, for the current user.
 void make_private(const std::filesystem::path& folder);

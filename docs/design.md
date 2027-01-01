@@ -57,9 +57,9 @@ A new computer therefore finds every disk of the account when it logs in. Only c
 4. The transport downloads the missing frames, whose hash is checked before they enter the cache.
 5. If the read is sequential, the next frames are requested at low priority.
 
-### Writing a file (milestone 4)
+### Writing a file
 
-1. The data goes to the staging. For an existing file, tgdisk prepares a working copy.
+1. The data goes to the staging. For an existing file, tgdisk prepares a working copy; what was there before is not touched until the new contents are complete. Until milestone 5, that copy contains the whole file, so it is refused above 256 MiB if the file must be downloaded.
 2. Once the file is closed and has gone 5 seconds without a write (default), its size and hashes are computed. The generation becomes `STAGED`.
 3. The transport sends the new or modified blocks to DATA and records their `message_id` in SQLite.
 4. When all the blocks are confirmed, a journal segment is published to META.
@@ -152,7 +152,7 @@ Planned: a checkpoint, a compressed copy of the database, published then pinned 
 | Moment of the stop | State at restart | Recovery |
 |---|---|---|
 | During the copy to the staging | Incomplete new file | The partial copy is deleted |
-| During an in-place modification | Working copy not closed | Back to the previous version, copy kept as `name (recovered).ext` |
+| During a modification | Working copy not closed | Back to the previous version, copy kept as `name (recovered).ext` |
 | While a block is being sent | Block without `message_id` | The whole block is sent again |
 | Block sent, confirmation lost | Message on DATA, unknown to the index | `block_uid` is looked up in recent messages, then attached |
 | All blocks sent, segment not published | `UPLOADING` generation | The pending segment is published |
@@ -160,7 +160,7 @@ Planned: a checkpoint, a compressed copy of the database, published then pinned 
 
 ### Deletion and cleaning
 
-A deletion removes the entry from the tree and makes the generation `OBSOLETE`. A block is erased from DATA after 7 days (default), when no kept generation uses it any more and the `purge` record is published. An orphan waits for the same time.
+A deletion removes the entry from the tree and makes the generation `OBSOLETE`. A block is erased from DATA after 7 days (default), when no kept generation uses it any more and the `purge` record is published. An orphan waits for the same time. `tgdisk gc` does it, never the daemon.
 
 ## Telegram transport
 
@@ -256,7 +256,7 @@ The installer offers to start the daemon when the user signs in, with a shortcut
 | `tgdisk gc [--dry-run]` | Erases expired generations and orphans | 4 |
 | `tgdisk takeover` | Gives this computer the right to write | 4 |
 
-The journal contains the identifier of the machine that writes. If the last segment comes from another machine, tgdisk will mount read-only until a `tgdisk takeover`. This rule avoids a mistake, but does not protect against two daemons active at the same moment.
+The journal contains the identifier of the machine that writes. If the last segment comes from another machine, tgdisk mounts read-only until a `tgdisk takeover`. This rule avoids a mistake, but does not protect against two daemons active at the same moment.
 
 The settings are described in [tgdisk.example.toml](../config/tgdisk.example.toml). Secrets are never in the configuration.
 
@@ -282,8 +282,8 @@ Most tests go through the local store and run without a Telegram account. Tests 
 | Disks | Each disk has its own files and letter, its size is shown and enforced |
 | Transport | Imposed waits, cuts, lost answers, expired references |
 | Rebuilding | The tree obtained after deleting the index is identical to the original |
-| Modification (planned) | Random writes, truncations and appends give the same file as on a local disk, and only the blocks touched are sent again |
-| Sudden stop (planned) | Process killed at each step of a write, then recovery without losing a closed file |
+| Modification | Random writes, truncations and appends give the same file as on a local disk, and only the blocks touched are sent again |
+| Sudden stop | Process killed at each step of a write and at random moments, then recovery without losing a closed file |
 | Applications (planned) | Notepad, Word, Excel, VS Code and LibreOffice |
 
 ## Milestones

@@ -81,10 +81,16 @@ Config read_config(const std::string& text, const fs::path& file) {
     }
 
     config.cache_max_bytes = size(table, "cache.max_bytes", config.cache_max_bytes);
+    config.staging_max_bytes = size(table, "staging.max_bytes", config.staging_max_bytes);
+    const auto count = [&](std::string_view key, std::uint32_t& number, std::int64_t largest) {
+        const auto read = value(table, key, std::int64_t{number});
+        if (read < 0 || read > largest) throw Error(std::format("configuration: {} must be between 0 and {}", key, largest));
+        number = static_cast<std::uint32_t>(read);
+    };
+    count("staging.quiet_seconds", config.quiet_seconds, 3600);
+    count("gc.retention_days", config.retention_days, 3650);
+    count("cache.prefetch_frames", config.prefetch_frames, 256);
     config.min_disk_free = size(table, "staging.min_disk_free", config.min_disk_free);
-    const auto prefetch = value(table, "cache.prefetch_frames", std::int64_t{config.prefetch_frames});
-    if (prefetch < 0 || prefetch > 256) throw Error("configuration: cache.prefetch_frames must be between 0 and 256");
-    config.prefetch_frames = static_cast<std::uint32_t>(prefetch);
     // Below this, prefetching would evict from the cache what it has just put there.
     const auto smallest_cache = (config.prefetch_frames + 32) * std::max<std::size_t>(config.disks.size(), 1);
     if (config.cache_max_bytes < std::uint64_t{smallest_cache} << 20)

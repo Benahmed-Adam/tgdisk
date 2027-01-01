@@ -28,6 +28,12 @@ auto defer(Work work) {
 struct StoredBlock {
     BlockUid uid;
     MessageId id;
+    std::int64_t time = 0;  // sending date, in seconds since 1970
+};
+
+// This computer must stop writing until the user has done what the message says. Trying again is useless.
+struct WriteRefused : Error {
+    using Error::Error;
 };
 
 // DATA channel. read() accepts several threads at once.

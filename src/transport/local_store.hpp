@@ -38,6 +38,9 @@ public:
     Task<void> append(const std::string& name, const std::string& segment) override;
     Task<std::vector<std::string>> segments(std::size_t limit) override;
 
+    // Same as for LocalStore, with "append" and "append:sent".
+    std::function<void(std::string_view)> hook = [](std::string_view) {};
+
 private:
     std::filesystem::path folder_;
 };

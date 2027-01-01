@@ -1,10 +1,12 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "core/path.hpp"
@@ -36,12 +38,24 @@ struct Entry {
     std::int64_t mtime_ns;
 };
 
+// Contents in the staging folder. Once complete, they replace the current generation and never change again: writing to the
+// file starts another copy.
+struct StagedFile {
+    std::string file;  // name in the staging folder
+    std::int64_t ino = 0;
+    bool complete = false;
+    std::uint64_t size = 0;
+    std::int64_t mtime_ns = 0;
+    std::int64_t ready_ns = 0;  // when it may be sent
+};
+
 struct Head {
     std::int64_t seq = 0;
     std::string hash;  // "prev" of the next record
 };
 
-// The index only changes through apply(): a rebuild thus replays exactly what the commands did.
+// What META knows only changes through apply(): a rebuild thus replays exactly what was done. Staged contents, and files that
+// have never been sent, exist only here.
 class Index {
 public:
     explicit Index(const std::filesystem::path& file);
@@ -49,8 +63,14 @@ public:
     bool exists(const TgPath& path) { return find(path).has_value(); }
     bool is_directory(const TgPath& path);
     std::optional<Entry> stat(const TgPath& path);
+    std::optional<Entry> stat(std::int64_t ino);
     std::vector<Entry> list(const TgPath& path);
+    std::vector<Entry> list(std::int64_t folder);
+    // Current generation, or nullopt if the file has never been sent.
     std::optional<File> file(const TgPath& path);
+    std::optional<File> file(std::int64_t ino);
+    std::vector<std::pair<std::int64_t, File>> files();  // by ino, sent files only
+    std::optional<TgPath> path(std::int64_t ino);
     std::set<BlockUid> block_uids();
     std::uint64_t total_size();  // sum of the sizes of all files
     void check();                // throws Error if the database is damaged
@@ -60,7 +80,38 @@ public:
     void apply(std::string_view record, bool published);
     void set_frame_hashes(const BlockUid& uid, View hashes);
 
+    bool sent(std::int64_t ino);  // false for a file META does not know yet
+    Id file_id(std::int64_t ino);
+    // `wanted`, or a name such as "a (recovered).txt" if it is taken or its folder is gone. `always` adds "(recovered)" anyway.
+    TgPath free_path(TgPath wanted, bool always);
+
+    // Files META does not know yet. What follows goes in a transaction.
+    std::int64_t add_unsent(const TgPath& path, const Id& file_id, std::int64_t time_ns);
+    void move_unsent(std::int64_t ino, const TgPath& path);
+    void remove_unsent(std::int64_t ino);  // no effect on a file already sent
+
+    std::vector<StagedFile> staged();
+    std::vector<StagedFile> staged(std::int64_t ino);
+    std::optional<StagedFile> staged(const std::string& file);
+    // First complete contents to send, or when the next ones will be (0: none). Files being written are left out.
+    std::variant<StagedFile, std::int64_t> next_staged(std::int64_t now_ns, std::int64_t quiet_ns);
+    void stage(const StagedFile& file);
+    void complete_staged(const StagedFile& file);  // replaces the previous complete contents
+    void unstage(const std::string& file);
+    void move_staged(std::int64_t from, std::int64_t to);  // replaces those of `to`
+    void set_staged_mtime(std::int64_t ino, std::int64_t mtime_ns);
+    std::map<std::uint32_t, BlockRef> staged_blocks(std::int64_t ino);  // message_id 0: upload not confirmed
+    std::set<BlockUid> staged_block_uids();
+    void stage_block(std::int64_t ino, std::uint32_t block_index, const BlockRef& block);
+    void forget_staged_blocks(std::int64_t ino);
+    MessageId last_message();  // most recent message known on DATA
+
+    // Blocks used only by contents replaced or deleted before `time_ns`.
+    std::map<BlockUid, MessageId> expired_blocks(std::int64_t time_ns);
+
+    std::optional<Id> writer();  // machine that wrote the last record
     std::vector<std::string> pending();
+    std::int64_t pending_count();
     std::int64_t published_seq();
     std::optional<std::int64_t> seq_of(std::string_view record);
     void mark_published(std::int64_t seq);
@@ -84,6 +135,10 @@ private:
     };
 
     std::optional<Inode> find(const TgPath& path);
+    Inode parent(const TgPath& path);
+    std::vector<StagedFile> read_staged(Statement row);
+    void apply_purge(std::string_view record);
+    void remove_inode(std::int64_t ino, std::int64_t time_ns);
     std::vector<Entry> entries(const char* column, std::int64_t ino);
     void execute(const char* sql);
     void rollback() noexcept;
