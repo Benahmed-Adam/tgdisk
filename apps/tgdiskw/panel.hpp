@@ -27,6 +27,9 @@ struct Status {
 
 Status parse_status(const std::string& text);
 
+// The messages of tgdisk name its commands: names the buttons of the window instead, for the commands that have one.
+std::string name_buttons(std::string text);
+
 // A command of tgdisk.exe that ended, with everything it printed.
 struct Outcome {
     bool done = false;
