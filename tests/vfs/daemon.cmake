@@ -80,6 +80,24 @@ foreach(pass 1 2)
   tgdisk(0 put --disk Main "${WORK}/café.txt" "/after-${pass}.txt")
 endforeach()
 
+# Disk resized, and another one created, on another computer.
+file(WRITE "${WORK}/channels/Main/size" "3GiB")
+file(WRITE "${WORK}/channels/Elsewhere/size" "1GiB")
+tgdisk(0 mount)
+foreach(try RANGE 50)
+  tgdisk(0 status)
+  if(output MATCHES "of 3.0 GB")
+    break()
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.1)
+endforeach()
+expect("of 3.0 GB, read-only")
+expect("Not on this computer yet: Elsewhere")
+tgdisk(0 unmount)
+tgdisk(0 disks)
+expect("of 3.0 GB")
+file(REMOVE_RECURSE "${WORK}/channels/Elsewhere")
+
 # Without a connection, the disk still mounts: folders and cached contents stay readable.
 set(store "")
 tgdisk(0 mount)
@@ -117,6 +135,7 @@ expect("already in use")
 
 # Guided setup: a wrong answer is asked again, then the disk is mounted.
 file(WRITE "${WORK}/config.toml" "data_dir = \"${WORK}/dåta\"\ncache_dir = \"${WORK}/cache\"\n")
+file(REMOVE_RECURSE "${WORK}/channels")
 file(WRITE "${WORK}/answers.txt" "Guided\nbig\n${disk}\nGuided\n30GB\n${disk}\nn\n")
 tgdisk(0 setup INPUT_FILE "${WORK}/answers.txt")
 expect("not a size")

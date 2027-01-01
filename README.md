@@ -30,16 +30,18 @@ The installer is not signed: Windows SmartScreen may show a warning, and "More i
 The same thing, step by step:
 
 ```powershell
-tgdisk login                                    # asks for the api_id, the phone number and the code received
+tgdisk login                                    # asks for the api_id, phone number and code, then adds the existing disks
 tgdisk create Videos --size 2TB                 # takes the first free letter
 tgdisk create Documents --size 100GB --letter U:
 tgdisk disks                                    # letter, name, space used and size of each disk
 tgdisk set Documents --size 200GB               # or --letter
 ```
 
-- Each disk has two private channels, "tgdisk Videos DATA" and "tgdisk Videos META". On another computer, or after losing the configuration, `tgdisk create` with the same name finds the files again.
+- Each disk has two private channels, "tgdisk Videos DATA" and "tgdisk Videos META". The name is in their title and the size in their description, so the account knows its disks.
+- On another computer, or after losing the configuration, `tgdisk login` (or `tgdisk setup`) finds every disk of the account, with its size and its files. Each computer keeps its own drive letters. A size changed on one computer reaches the others the next time they mount.
+- Send files from one computer at a time: nothing prevents two of them from writing together yet. Reading from several is fine.
 - The size is the limit you choose: nothing is reserved on Telegram. Units are those of Explorer, where 1 GB is 1,024 MB.
-- There is no command to delete a disk. To stop using one, remove its `[[disks]]` section from the configuration. Its files stay on Telegram until you delete the two channels yourself.
+- There is no command to delete a disk. To stop using one on a computer, remove its `[[disks]]` section from the configuration; the next `tgdisk login` brings it back. Its files stay on Telegram until you delete the two channels yourself.
 
 ## Files
 
@@ -47,7 +49,7 @@ tgdisk set Documents --size 200GB               # or --letter
 tgdisk put holiday.mp4 /Trips/ --disk Videos    # --disk is only needed when there are several
 tgdisk ls /Trips --disk Videos
 tgdisk get /Trips/holiday.mp4 copy.mp4 --disk Videos
-tgdisk rebuild --disk Videos                    # lost index, or account used from another computer
+tgdisk rebuild --disk Videos                    # lost index, or files sent from another computer
 tgdisk bench /Trips/holiday.mp4 --disk Videos   # throughput and seek latency, on a file of at least 100 MB
 ```
 

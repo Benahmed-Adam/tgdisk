@@ -4,6 +4,7 @@
 #include <memory>
 #include <string_view>
 
+#include "core/config.hpp"
 #include "transport/block_store.hpp"
 
 namespace tgdisk {
@@ -27,6 +28,11 @@ public:
 
     // Channel created by this account under this title, existing or new.
     std::int64_t find_or_create_channel(const std::string& title);
+    // Disks of this account, without a letter: their name is in the title of their channels, their size in the description.
+    // A zero size could not be read.
+    std::vector<DiskConfig> disks();
+    // Writes the name and the size of a disk to its channels, for the other computers.
+    void describe_disk(const DiskConfig& disk);
 
 private:
     friend class TelegramStore;

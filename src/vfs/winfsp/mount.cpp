@@ -7,6 +7,7 @@ typedef long* PNTSTATUS;
 #undef small  // Windows macro
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 
 #include "platform/platform.hpp"
@@ -133,6 +134,8 @@ public:
         release();
     }
 
+    void resize(std::uint64_t size) override { size_ = size; }
+
 private:
     void release() {
         if (disk_) FspFileSystemDelete(disk_);
@@ -197,8 +200,9 @@ private:
         const auto& label = self(disk).label_;
         const auto stored = self(disk).core_.stored();
         if (!stored) return to_status(stored.error());
-        info->TotalSize = self(disk).size_;
-        info->FreeSize = self(disk).size_ - std::min(*stored, self(disk).size_);
+        const std::uint64_t size = self(disk).size_;
+        info->TotalSize = size;
+        info->FreeSize = size - std::min(*stored, size);
         info->VolumeLabelLength = static_cast<UINT16>(label.size() * sizeof(WCHAR));
         std::ranges::copy(label, info->VolumeLabel);
         return STATUS_SUCCESS;
@@ -292,7 +296,7 @@ private:
 
     FileSystemCore& core_;
     std::wstring label_;
-    std::uint64_t size_;
+    std::atomic<std::uint64_t> size_;
     FSP_FILE_SYSTEM* disk_ = nullptr;
     PSECURITY_DESCRIPTOR security_ = nullptr;
     ULONG security_size_ = 0;

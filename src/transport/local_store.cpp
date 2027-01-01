@@ -103,4 +103,17 @@ Task<std::vector<std::string>> LocalMetaLog::segments(std::size_t limit) {
     });
 }
 
+std::vector<DiskConfig> local_disks(const fs::path& store) {
+    std::vector<DiskConfig> disks;
+    if (!fs::exists(store)) return disks;
+    for (const auto& entry : fs::directory_iterator(store))
+        if (fs::exists(entry.path() / "size"))
+            disks.push_back({.name = utf8(entry.path().filename()), .size = parse_size(read_file(entry.path() / "size"))});
+    return disks;
+}
+
+void describe_local_disk(const fs::path& store, const DiskConfig& disk) {
+    write_file(store / fs::path(disk.name) / "size", exact_size(disk.size));
+}
+
 }  // namespace tgdisk

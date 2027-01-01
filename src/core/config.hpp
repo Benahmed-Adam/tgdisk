@@ -30,6 +30,8 @@ struct Config {
 
 // "20GB" or "20GiB": an integer followed by a unit, both binary like in Explorer. Throws Error.
 std::uint64_t parse_size(std::string_view text);
+// "100GiB", which parse_size() reads back exactly.
+std::string exact_size(std::uint64_t bytes);
 // "1.5 GB", as Explorer shows it.
 std::string size_text(std::uint64_t bytes);
 

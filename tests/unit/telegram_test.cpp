@@ -50,6 +50,7 @@ struct Telegram {
         bool archived = false;
         bool owned = true;
         std::vector<Message> messages = {};
+        std::string description = {};
     };
     struct Upload {
         std::int64_t chat;
@@ -162,9 +163,25 @@ private:
                     group->status_ = make_object<td_api::chatMemberStatusMember>();
                 return group;
             }
+            case td_api::getSupergroupFullInfo::ID: {
+                auto info = make_object<td_api::supergroupFullInfo>();
+                info->description_ = channels.at(static_cast<td_api::getSupergroupFullInfo&>(function).supergroup_id_).description;
+                return info;
+            }
+            case td_api::setChatTitle::ID: {
+                const auto& request = static_cast<td_api::setChatTitle&>(function);
+                channels.at(request.chat_id_).title = request.title_;
+                return check(true);
+            }
+            case td_api::setChatDescription::ID: {
+                const auto& request = static_cast<td_api::setChatDescription&>(function);
+                channels.at(request.chat_id_).description = request.description_;
+                return check(true);
+            }
             case td_api::createNewSupergroupChat::ID: {
                 const auto id = -1000 - static_cast<std::int64_t>(channels.size());
                 channels[id].title = static_cast<td_api::createNewSupergroupChat&>(function).title_;
+                channels[id].description = static_cast<td_api::createNewSupergroupChat&>(function).description_;
                 channels[id].messages.push_back({++last_id * server_id, "", ""});
                 loaded.insert(id);
                 return chat(id);
@@ -578,6 +595,35 @@ TEST_CASE("Telegram: init finds the channels of the account, even archived") {
     const auto meta = client->find_or_create_channel("tgdisk META");
     CHECK(server.channels.size() == 3);
     CHECK(client->find_or_create_channel("tgdisk META") == meta);
+}
+
+TEST_CASE("Telegram: the disks of the account are found with their size") {
+    const Folder folder;
+    Telegram server;
+    server.channels = {{-1, {"TgFS DATA"}}, {-2, {"TgFS META", true}}, {-3, {"tgdisk DATA"}}, {-4, {"tgdisk  META"}},
+                       {-5, {"tgdisk Alone DATA"}}, {-6, {"tgdisk Theirs DATA", false, false}},
+                       {-7, {"tgdisk Theirs META", false, false}}, {-8, {"Holidays"}}};
+    const auto client = connect(folder);
+    CHECK(client->disks().empty());
+
+    // Renames the channels of the first version.
+    client->describe_disk({"My DATA é", "T:", 1536ull << 20, -1, -2});
+    CHECK(server.channels[-1].title == "tgdisk My DATA é DATA");
+    CHECK(server.channels[-2].title == "tgdisk My DATA é META");
+    CHECK(server.channels[-2].description.ends_with("\nSize: 1536MiB"));
+    auto disks = client->disks();
+    REQUIRE(disks.size() == 1);
+    CHECK(disks[0].name == "My DATA é");
+    CHECK(disks[0].size == 1536ull << 20);
+    CHECK(disks[0].data_chat_id == -1);
+    CHECK(disks[0].meta_chat_id == -2);
+
+    for (const auto* text : {"", "holiday pictures", "Managed by tgdisk.\nSize: big"}) {
+        server.channels[-1].description = text;
+        disks = client->disks();
+        REQUIRE(disks.size() == 1);
+        CHECK(disks[0].size == 0);
+    }
 }
 
 TEST_CASE("Telegram: login asks a refused question again and only keeps the api_id at the end") {

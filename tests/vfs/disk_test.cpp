@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <fstream>
 #include <future>
+#include <thread>
 
 #include "machine.hpp"
 #include "vfs/mount.hpp"
@@ -93,6 +94,12 @@ TEST_CASE("disk: folders, names and properties") {
     REQUIRE(GetDiskFreeSpaceExW(root.c_str(), &available, &total, nullptr));
     CHECK(total.QuadPart == disk.size);
     CHECK(total.QuadPart - available.QuadPart < 1 << 20);  // 17 bytes stored, rounded up
+    disk.mount->resize(5ull << 30);
+    for (int i = 0; i < 50 && total.QuadPart != 5ull << 30; ++i) {  // Windows keeps the old size for a second
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        REQUIRE(GetDiskFreeSpaceExW(root.c_str(), &available, &total, nullptr));
+    }
+    CHECK(total.QuadPart == 5ull << 30);
 }
 
 TEST_CASE("disk: reads at any position, by several programs at once") {

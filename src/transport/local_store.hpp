@@ -2,6 +2,7 @@
 
 #include <functional>
 
+#include "core/config.hpp"
 #include "transport/block_store.hpp"
 
 namespace tgdisk {
@@ -40,5 +41,9 @@ public:
 private:
     std::filesystem::path folder_;
 };
+
+// Like TelegramClient::disks() and describe_disk(): each disk is a subfolder of `store`, with its size in a file.
+std::vector<DiskConfig> local_disks(const std::filesystem::path& store);
+void describe_local_disk(const std::filesystem::path& store, const DiskConfig& disk);
 
 }  // namespace tgdisk

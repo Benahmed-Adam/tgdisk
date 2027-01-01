@@ -4,7 +4,7 @@
 
 # data_dir and cache_dir have default values
 
-# One section per disk, written by "tgdisk create" and changed by "tgdisk set"
+# One section per disk, written by "tgdisk create" and "tgdisk login". The size comes from Telegram: change it with "tgdisk set"
 [[disks]]
 name = "Videos"
 letter = "T:"

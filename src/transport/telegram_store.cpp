@@ -24,6 +24,13 @@ namespace tgdisk {
 namespace {
 
 // Part of the stored format: changing it would hide the files already uploaded.
+// How the disks of the account are recognized: "tgdisk Videos DATA", with "Size: 2TiB" in the description.
+constexpr std::string_view title_prefix = "tgdisk ";
+constexpr std::string_view data_suffix = " DATA";
+constexpr std::string_view meta_suffix = " META";
+constexpr std::string_view channel_notice = "Managed by tgdisk. Do not post or delete anything here by hand.";
+constexpr std::string_view size_label = "\nSize: ";
+
 constexpr std::string_view caption_prefix = "tgfs1 ";
 
 std::string_view caption(const td_api::message& message) {
@@ -324,6 +331,29 @@ struct TelegramClient::Session {
         return ids;
     }
 
+    struct Channel {
+        std::int64_t id;
+        std::int64_t supergroup;
+        std::string title;
+    };
+
+    // Channels created by this account whose title is `wanted`. A third party can add us to a channel of the same name: never
+    // send our files there.
+    template <class Wanted>
+    std::vector<Channel> owned_channels(Wanted wanted) {
+        std::vector<Channel> channels;
+        for (const auto id : chats()) {
+            const auto chat = call<td_api::chat>([&] { return td_api::make_object<td_api::getChat>(id); });
+            if (chat->type_->get_id() != td_api::chatTypeSupergroup::ID || !wanted(chat->title_)) continue;
+            const auto supergroup = static_cast<const td_api::chatTypeSupergroup&>(*chat->type_).supergroup_id_;
+            const auto group =
+                call<td_api::supergroup>([&] { return td_api::make_object<td_api::getSupergroup>(supergroup); });
+            if (group->is_channel_ && group->status_->get_id() == td_api::chatMemberStatusCreator::ID)
+                channels.push_back({id, supergroup, chat->title_});
+        }
+        return channels;
+    }
+
     void login(const Ask& ask) {
         // A refused answer (wrong code, mistyped number) leaves the state unchanged: the question is asked again.
         const auto answer = [&](std::string_view question, bool secret, auto make) {
@@ -431,10 +461,11 @@ void TelegramClient::open(const Ask& ask) {
     make_private(folder_);  // the session gives access to the account
     fs::create_directories(session_->cache);
 
-    // Without a message database, TDLib does not resume an interrupted upload behind our back.
+    // Without a message database, TDLib does not resume an interrupted upload behind our back. Without a chat database, it does
+    // not answer with a channel description saved long ago.
     session_->call<td_api::ok>([&] {
         return td_api::make_object<td_api::setTdlibParameters>(false, utf8(folder_), utf8(session_->cache / "tdlib"), "",
-                                                               true, true, false, false, api_id, api_hash, "en", "tgdisk",
+                                                               true, false, false, false, api_id, api_hash, "en", "tgdisk",
                                                                "", "0.1");
     });
     session_->login(ask);
@@ -452,22 +483,63 @@ bool TelegramClient::online() {
 TelegramClient::~TelegramClient() = default;
 
 std::int64_t TelegramClient::find_or_create_channel(const std::string& title) {
-    for (const auto id : session_->chats()) {
-        const auto chat = session_->call<td_api::chat>([&] { return td_api::make_object<td_api::getChat>(id); });
-        if (chat->title_ != title || chat->type_->get_id() != td_api::chatTypeSupergroup::ID) continue;
-        // A third party can add us to a channel of the same name: never send our files there.
-        const auto group = session_->call<td_api::supergroup>([&] {
-            return td_api::make_object<td_api::getSupergroup>(
-                static_cast<const td_api::chatTypeSupergroup&>(*chat->type_).supergroup_id_);
-        });
-        if (group->is_channel_ && group->status_->get_id() == td_api::chatMemberStatusCreator::ID) return id;
-    }
+    const auto channels = session_->owned_channels([&](const std::string& other) { return other == title; });
+    if (!channels.empty()) return channels.front().id;
     return session_
         ->call<td_api::chat>([&] {
-            return td_api::make_object<td_api::createNewSupergroupChat>(
-                title, false, true, "Managed by tgdisk. Do not post or delete anything here by hand.", nullptr, 0, false);
+            return td_api::make_object<td_api::createNewSupergroupChat>(title, false, true, std::string(channel_notice), nullptr,
+                                                                       0, false);
         })
         ->id_;
+}
+
+std::vector<DiskConfig> TelegramClient::disks() {
+    const auto name = [](const std::string& title, std::string_view suffix) {
+        const bool ours = title.size() > title_prefix.size() + suffix.size() && title.starts_with(title_prefix) &&
+                          title.ends_with(suffix);
+        return ours ? title.substr(title_prefix.size(), title.size() - title_prefix.size() - suffix.size()) : std::string();
+    };
+    std::map<std::string, DiskConfig> disks;
+    for (const auto& channel : session_->owned_channels([&](const std::string& title) {
+             return !name(title, data_suffix).empty() || !name(title, meta_suffix).empty();
+         })) {
+        const auto meta = name(channel.title, meta_suffix);
+        if (!meta.empty()) {
+            auto& id = disks[meta].meta_chat_id;
+            if (id == 0) id = channel.id;
+            continue;
+        }
+        auto& disk = disks[name(channel.title, data_suffix)];
+        if (disk.data_chat_id != 0) continue;
+        disk.data_chat_id = channel.id;
+        const auto text = session_
+                              ->call<td_api::supergroupFullInfo>([&] {
+                                  return td_api::make_object<td_api::getSupergroupFullInfo>(channel.supergroup);
+                              })
+                              ->description_;
+        const auto size = text.rfind(size_label);
+        if (size == std::string::npos) continue;
+        try {
+            disk.size = parse_size(std::string_view(text).substr(size + size_label.size()));
+        } catch (const Error&) {
+            // Changed by hand: the caller says what to do about a zero size.
+        }
+    }
+    std::vector<DiskConfig> complete;
+    for (auto& [disk_name, disk] : disks) {
+        disk.name = disk_name;
+        if (disk.data_chat_id != 0 && disk.meta_chat_id != 0) complete.push_back(disk);
+    }
+    return complete;
+}
+
+void TelegramClient::describe_disk(const DiskConfig& disk) {
+    const auto text = std::string(channel_notice) + std::string(size_label) + exact_size(disk.size);
+    for (const auto& [id, suffix] : {std::pair(disk.data_chat_id, data_suffix), std::pair(disk.meta_chat_id, meta_suffix)}) {
+        const auto title = std::string(title_prefix) + disk.name + std::string(suffix);
+        session_->call<td_api::ok>([&] { return td_api::make_object<td_api::setChatTitle>(id, title); });
+        session_->call<td_api::ok>([&] { return td_api::make_object<td_api::setChatDescription>(id, text); });
+    }
 }
 
 TelegramStore::TelegramStore(std::shared_ptr<TelegramClient> client, std::int64_t chat_id)

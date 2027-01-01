@@ -45,7 +45,9 @@ The transport is an interface: one version writes to Telegram, the other to a lo
 
 Each disk has a name, which is also its volume label, a drive letter and a size. The size is a limit chosen by the user, not space reserved on Telegram. Explorer shows it as the capacity of the disk, and the rest after the files stored as free space. A file that does not fit is refused. The size can be changed at any time, but not below what the disk already holds.
 
-The channels are called `tgdisk <name> DATA` and `tgdisk <name> META`. Creating a disk whose channels already exist on the account finds its files again. Only channels created by the account itself are accepted.
+The channels are called `tgdisk <name> DATA` and `tgdisk <name> META`. The description of both ends with a line such as `Size: 2TiB`. These two texts are the reference for the name and the size: the configuration of a computer is a copy of them, refreshed at each login and each time the disks are mounted. Drive letters stay local, because a letter may be free on one computer and taken on another.
+
+A new computer therefore finds every disk of the account when it logs in. Only channels created by the account itself are accepted, because anyone can add it to a channel with the same title. If the size line was erased by hand, the disk keeps the size known locally; a computer that does not know it asks for `tgdisk create <name> --size`.
 
 ### Reading a range
 
@@ -244,7 +246,7 @@ The installer offers to start the daemon when the user signs in, with a shortcut
 | Command | Effect | Milestone |
 |---|---|---|
 | `tgdisk setup` | Guided login, creation of a disk and mounting | |
-| `tgdisk login` | Logs the dedicated account in and saves the session | 1 |
+| `tgdisk login` | Logs the dedicated account in, and adds the disks it already has | 1 |
 | `tgdisk create`, `set`, `disks` | Creates, changes and lists the disks | |
 | `tgdisk put`, `get`, `ls` | Uploads, downloads and lists, without mounting | 1 |
 | `tgdisk rebuild` | Rebuilds the index from META | 1 |

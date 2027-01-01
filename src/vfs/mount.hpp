@@ -11,6 +11,8 @@ namespace tgdisk {
 class Mount {
 public:
     virtual ~Mount() = default;
+    // Changes the size shown by Explorer.
+    virtual void resize(std::uint64_t size) = 0;
 };
 
 // Mounts `core` read-only on `point`, a letter such as "T:" or a folder, and shows it as a disk of `size` bytes. Throws

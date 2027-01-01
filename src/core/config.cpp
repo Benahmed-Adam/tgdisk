@@ -43,13 +43,6 @@ std::uint64_t size(const toml::table& table, std::string_view key, std::uint64_t
     return text.empty() ? fallback : parse_size(text);
 }
 
-// "100GiB", which parse_size() reads back exactly.
-std::string exact_size(std::uint64_t bytes) {
-    std::size_t unit = 0;
-    for (bytes >>= 20; unit + 1 < units.size() && bytes % 1024 == 0; bytes /= 1024) ++unit;
-    return std::format("{}{}", bytes, units[unit]);
-}
-
 DiskConfig read_disk(const toml::table& table) {
     DiskConfig disk;
     disk.name = value(table, "name", std::string());
@@ -121,6 +114,12 @@ std::uint64_t parse_size(std::string_view text) {
         if (error == std::errc() && number <= (1ull << 20) && (unit == units[i] || (unit.size() == 2 && unit[0] == units[i][0] && unit[1] == 'B')))
             return number << (20 + 10 * i);
     throw Error(std::format("\"{}\" is not a size: write for example 500MB, 100GB or 2TB", text));
+}
+
+std::string exact_size(std::uint64_t bytes) {
+    std::size_t unit = 0;
+    for (bytes >>= 20; unit + 1 < units.size() && bytes % 1024 == 0; bytes /= 1024) ++unit;
+    return std::format("{}{}", bytes, units[unit]);
 }
 
 std::string size_text(std::uint64_t bytes) {

@@ -78,6 +78,11 @@ Stores open_stores(const Context& context, const DiskConfig& disk, std::shared_p
     return {std::make_unique<TelegramStore>(client, disk.data_chat_id), std::make_unique<TelegramMetaLog>(client, disk.meta_chat_id)};
 }
 
+void check_size(std::uint64_t size, const fs::path& index_file) {
+    if (const auto used = Index(index_file).total_size(); size < used)
+        throw Error(std::format("the disk already holds {}: it cannot be smaller", size_text(used)));
+}
+
 // Explorer only shows letters that are free. T first, as in "Telegram", then upwards, then downwards.
 std::string free_letter(const Config& config) {
     for (const char letter : std::string_view("TUVWXYZSRQPONMLKJIHGFED")) {
@@ -87,21 +92,53 @@ std::string free_letter(const Config& config) {
     throw Error("no free drive letter");
 }
 
+// Writes the name and the size where the other computers will find them.
+void describe(const Context& context, const DiskConfig& disk, TelegramClient* client) {
+    if (client) client->describe_disk(disk);
+    else describe_local_disk(context.local_store, disk);
+}
+
 void create(const Context& context, DiskConfig disk, std::shared_ptr<TelegramClient> client = {}) {
     if (disk.letter.empty()) disk.letter = free_letter(context.config);
     add_disk(context.config_file, disk);  // refuses a wrong name, letter or size before touching Telegram
     if (letter_in_use(disk.letter[0])) throw Error(std::format("{} is already in use on this computer", disk.letter));
-    if (context.local_store.empty()) {
-        if (!client) client = connect(context.config);
+    if (context.local_store.empty() && !client) client = connect(context.config);
+    if (client && disk.data_chat_id == 0) {
         disk.data_chat_id = client->find_or_create_channel(std::format("tgdisk {} DATA", disk.name));
         disk.meta_chat_id = client->find_or_create_channel(std::format("tgdisk {} META", disk.name));
     }
     // The channels may already exist, from another computer or a lost configuration: their files come back.
     const auto stores = open_stores(context, disk, client);
+    const auto index_file = context.folder(disk) / "index.db";
     fs::create_directories(context.folder(disk));
-    rebuild(context.folder(disk) / "index.db", *stores.meta, *stores.data);
+    rebuild(index_file, *stores.meta, *stores.data);
+    check_size(disk.size, index_file);
+    describe(context, disk, client.get());
     save_config(context.config_file, add_disk(context.config_file, disk));
-    std::cout << std::format("Disk \"{}\" created: {} on {}\n", disk.name, size_text(disk.size), disk.letter);
+    std::cout << std::format("Disk \"{}\" ready: {} on {}\n", disk.name, size_text(disk.size), disk.letter);
+}
+
+// Adds the disks created on other computers, and takes the sizes changed there.
+void find_disks(Context& context, const std::shared_ptr<TelegramClient>& client) {
+    for (auto& found : client ? client->disks() : local_disks(context.local_store)) {
+        try {
+            const auto known = std::ranges::find_if(context.config.disks, [&](const DiskConfig& disk) {
+                return client ? disk.data_chat_id == found.data_chat_id : disk.name == found.name;
+            });
+            if (known == context.config.disks.end()) {
+                if (found.size == 0)
+                    throw Error(std::format("found on the account, but its size is missing: run \"tgdisk create \"{}\" --size ...\"",
+                                            found.name));
+                create(context, found, client);
+            } else if (found.size != 0 && found.size != known->size) {
+                save_config(context.config_file, change_disk(context.config_file, known->name, found.size, {}));
+                std::cout << std::format("Disk \"{}\": its size is now {}\n", known->name, size_text(found.size));
+            }
+            context.config = load_config(context.config_file);
+        } catch (const std::exception& error) {
+            spdlog::error("{}: {}", found.name, error.what());
+        }
+    }
 }
 
 void list_disks(const Context& context) {
@@ -155,6 +192,7 @@ void setup(Context& context, const fs::path& socket, const std::string& config_f
             });
             std::cout << "Logged in to Telegram.\n";
         }
+        find_disks(context, client);
         list_disks(context);
         while (config.disks.empty() || ask("\nCreate another disk? [y/N]", false).starts_with('y')) {
             const auto answer = [](const std::string& question, const std::string& fallback) {
@@ -218,8 +256,8 @@ int main(int argc, char** argv) {
     DiskConfig disk;
     std::string size, chosen;
     auto* guided = app.add_subcommand("setup", "Asks for everything needed: login, first disk, then mounts it");
-    auto* login = app.add_subcommand("login", "Logs the dedicated account in and saves the session");
-    auto* create_disk = app.add_subcommand("create", "Creates a disk, or finds one again on another computer");
+    auto* login = app.add_subcommand("login", "Logs the dedicated account in, and adds the disks it already has");
+    auto* create_disk = app.add_subcommand("create", "Creates a disk");
     create_disk->add_option("name", disk.name, "Name shown in Explorer")->required();
     create_disk->add_option("--size", size, "Size, such as 500MB, 100GB or 2TB")->required();
     create_disk->add_option("--letter", disk.letter, "Drive letter, such as T: (default: the first free one)");
@@ -288,8 +326,8 @@ int main(int argc, char** argv) {
 
         const ProcessLock lock(config.data_dir / "tgdisk.lock");
         if (*login) {
-            connect(config, ask);
-            spdlog::info("Session saved. Next step: tgdisk create");
+            find_disks(context, context.local_store.empty() ? connect(config, ask) : nullptr);
+            list_disks(context);
             return 0;
         }
         if (*create_disk) {
@@ -302,12 +340,14 @@ int main(int argc, char** argv) {
         const auto index_file = context.folder(target) / "index.db";
         if (*set) {
             if (!*new_size && !*new_letter) throw Error("nothing to change: give --size or --letter");
+            auto changed = target;
             std::optional<std::uint64_t> bytes;
-            if (*new_size) bytes = parse_size(size);
-            if (const auto used = Index(index_file).total_size(); bytes && *bytes < used)
-                throw Error(std::format("the disk already holds {}: it cannot be smaller", size_text(used)));
-            save_config(context.config_file, change_disk(context.config_file, target.name, bytes,
-                                                         *new_letter ? std::optional(disk.letter) : std::nullopt));
+            if (*new_size) bytes = changed.size = parse_size(size);
+            if (bytes) check_size(*bytes, index_file);
+            const auto text = change_disk(context.config_file, target.name, bytes,
+                                          *new_letter ? std::optional(disk.letter) : std::nullopt);
+            if (bytes) describe(context, changed, context.local_store.empty() ? connect(config).get() : nullptr);
+            save_config(context.config_file, text);
             context.config = load_config(context.config_file);
             list_disks(context);
             return 0;

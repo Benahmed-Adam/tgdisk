@@ -29,10 +29,10 @@ struct Disk {
     // Kept even when the letter is taken: destroying it closes the session, which the other disks share.
     std::optional<FileSystemCore> core;
     std::unique_ptr<Mount> mount;
-    std::string error;  // guarded by the mutex of run()
+    std::string error;  // like config.size, guarded by the mutex of run()
 };
 
-void run(const Config& config, const std::string& local_store) {
+void run(const Config& config, const fs::path& config_file, const std::string& local_store) {
     if (is_elevated()) throw Error("run tgdisk without administrator rights: Explorer would not see the disks");
     if (config.disks.empty()) throw Error("there is no disk yet: run \"tgdisk create\"");
 
@@ -74,8 +74,9 @@ void run(const Config& config, const std::string& local_store) {
     if (std::ranges::none_of(disks, [](const auto& disk) { return disk->mount != nullptr; }))
         throw Error(std::format("{}: {}", disks.front()->config.name, disks.front()->error));
 
-    std::mutex mutex;  // guards `connection` and the errors of the disks
+    std::mutex mutex;  // guards `connection`, `others`, and the size and errors of the disks
     std::string connection = "connecting";
+    std::string others;  // disks of the account missing from the configuration
     const auto report = [&](std::string& where, std::string text) {
         if (!text.empty()) spdlog::error("{}", text);
         const std::lock_guard guard(mutex);
@@ -89,6 +90,25 @@ void run(const Config& config, const std::string& local_store) {
             return;
         }
         report(connection, "");
+        try {
+            // The size may have been changed, or a disk created, on another computer.
+            for (const auto& found : client ? client->disks() : local_disks(local_store)) {
+                const auto disk = std::ranges::find_if(disks, [&](const auto& candidate) {
+                    return client ? candidate->config.data_chat_id == found.data_chat_id : candidate->config.name == found.name;
+                });
+                const std::lock_guard guard(mutex);
+                if (disk == disks.end()) {
+                    others += std::format("Not on this computer yet: {}. Run \"tgdisk unmount\", then \"tgdisk login\".\n", found.name);
+                } else if (found.size != 0 && found.size != (*disk)->config.size) {
+                    save_config(config_file, change_disk(config_file, (*disk)->config.name, found.size, {}));
+                    (*disk)->config.size = found.size;
+                    if ((*disk)->mount) (*disk)->mount->resize(found.size);
+                    spdlog::info("{}: its size is now {}", found.name, size_text(found.size));
+                }
+            }
+        } catch (const std::exception& error) {
+            spdlog::error("disks of the account: {}", error.what());
+        }
         for (const auto& disk : disks) {
             if (!disk->mount) continue;
             try {
@@ -116,7 +136,7 @@ void run(const Config& config, const std::string& local_store) {
             }
             if (!disk->error.empty()) text += std::format("{}{}\n", disk->mount ? "    " : "not mounted, ", disk->error);
         }
-        return text + std::format("Cache: {} of {}\n", size_text(cached), size_text(config.cache_max_bytes));
+        return text + others + std::format("Cache: {} of {}\n", size_text(cached), size_text(config.cache_max_bytes));
     };
 
     std::exception_ptr failure;
@@ -150,14 +170,15 @@ int main(int argc, char** argv) {
     app.add_option("--local-store", local_store, "Replaces Telegram with this folder, to test without a network");
     CLI11_PARSE(app, argc, argv);
     try {
-        const auto config = load_config(config_file.empty() ? default_folders().config / "config.toml" : fs::path(config_file));
+        const auto file = config_file.empty() ? default_folders().config / "config.toml" : fs::path(config_file);
+        const auto config = load_config(file);
         fs::create_directories(config.data_dir);
         // shortcut: a configuration error has no log yet; "tgdisk mount" detects it before starting the daemon.
         spdlog::set_default_logger(spdlog::rotating_logger_mt("tgdiskd", utf8(config.data_dir / "tgdiskd.log"), 1 << 20, 1));
         spdlog::set_pattern("%Y-%m-%d %H:%M:%S %l: %v");
         spdlog::set_level(spdlog::level::from_str(config.log_level));
         spdlog::flush_on(spdlog::level::info);
-        run(config, local_store);
+        run(config, file, local_store);
         return 0;
     } catch (const std::exception& error) {
         spdlog::error("{}", error.what());

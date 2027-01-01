@@ -88,17 +88,26 @@ expect("already holds")
 tgdisk(0 ${store} disks)
 expect("Other: 6.0 MB used of 7.0 MB")
 
-# Lost configuration: creating the disk again brings its files back.
-file(REMOVE "${WORK}/config.toml")
+# Another computer, or a lost configuration: login finds every disk again, with its size and its files.
 file(REMOVE_RECURSE "${WORK}/dåta")
 file(WRITE "${WORK}/config.toml" "data_dir = \"${WORK}/dåta\"\ncache_dir = \"${WORK}/cache\"\n")
-tgdisk(0 ${store} create Other --size 7MB)
-expect("2 operations replayed")
-tgdisk(0 ${store} ls)
+tgdisk(0 ${store} login)
+expect("Main: 14 bytes used of 1.0 GB")
+expect("Other: 6.0 MB used of 7.0 MB")
+tgdisk(0 ${store} ls --disk Other)
 expect("6MB.bin")
+file(WRITE "${WORK}/channels/Other/size" "9MiB")  # changed on another computer
+tgdisk(0 ${store} login)
+expect("its size is now 9.0 MB")
+tgdisk(0 ${store} disks)
+expect("Other: 6.0 MB used of 9.0 MB")
+file(WRITE "${WORK}/config.toml" "data_dir = \"${WORK}/dåta\"\ncache_dir = \"${WORK}/cache\"\n")
+tgdisk(1 ${store} create Other --size 5MB)
+expect("already holds")
+tgdisk(0 ${store} login)
 
 # Without a local folder or a session: a clear message, no connection.
 tgdisk(1 create Real --size 1GB)
 expect("tgdisk login")
-tgdisk(1 ls /missing)
+tgdisk(1 ls --disk Main /missing)
 expect("not found")
