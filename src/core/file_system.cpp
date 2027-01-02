@@ -577,7 +577,9 @@ void FileSystemCore::close(Handle handle) {
     if (last_writer && node.writing) finish(node);
     const Lock lock(index_mutex_);
     // If it could not be finished, the node stays: its contents are still there, and the next close tries again.
-    if (node.handles == 0 && !node.writing && node.ino != 0) nodes_.erase(node.ino);
+    if (node.handles != 0 || node.writing) return;
+    // Another close may have removed it already, and the file may be open again with a new node, which must stay.
+    if (const auto found = nodes_.find(node.ino); found != nodes_.end() && found->second == file->node) nodes_.erase(found);
 }
 
 // No program writes to the file any more: its contents become the ones to send.
