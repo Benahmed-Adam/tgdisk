@@ -63,7 +63,7 @@ A new computer therefore finds every disk of the account when it logs in. Only c
 2. Once the file is closed and has gone 5 seconds without a write (default), its size and hashes are computed. The generation becomes `STAGED`.
 3. The transport sends the new or modified blocks to DATA and records their `message_id` in SQLite.
 4. When all the blocks are confirmed, a journal segment is published to META.
-5. The generation becomes `PUBLISHED` and its staging is deleted.
+5. The generation becomes `PUBLISHED` and its staging is deleted. Not before: a computer that takes over may erase the blocks META does not know, with `tgdisk gc`.
 
 A copy finished in Explorer is therefore not necessarily a copy sent. `tgdisk status` shows what is still waiting.
 
@@ -164,7 +164,7 @@ A checkpoint holds the same records as the segments, in the same order, so the `
 3. Go through DATA to report missing or orphan blocks.
 4. Recover the missing frame hashes from the footer of the blocks, at the first read.
 
-Files not sent yet keep their names if the old index can be read. A version whose blocks were sent, but whose segment was not published, is published again on top of the older one; if another computer has changed the file too, it is sent again as `name (recovered).ext`. If `index.db` is lost, nothing tells these names any more. Before the new index learns anything, at the rebuild, at the next mount or at the next command, what the staging contains is put aside in a `staging-lost-…` folder next to it. Only `tgdisk delete` erases that folder.
+Files not sent yet keep their names if the old index can be read. A version whose blocks were sent, but whose segment was not published, becomes the next version of the file, from its staging and without sending again the blocks DATA still has; if another computer has changed the file too, it is sent as `name (recovered).ext`. If `index.db` is lost, nothing tells these names any more. Before the new index learns anything, at the rebuild, at the next mount or at the next command, what the staging contains is put aside in a `staging-lost-…` folder next to it. Only `tgdisk delete` erases that folder.
 
 ### Sudden stop during a write
 
@@ -182,6 +182,8 @@ Files not sent yet keep their names if the old index can be read. A version whos
 A deletion removes the entry from the tree and makes the generation `OBSOLETE`. A block is erased from DATA after 7 days (default), when no kept generation uses it any more and the `purge` record is published. An orphan waits for the same time. `tgdisk gc` does it, never the daemon.
 
 Until then, `tgdisk restore` publishes the last generation of a deleted file again, as a new generation made of the same blocks: nothing is sent but the journal record, an ordinary `publish`. The index does not keep the path of a deleted file, which is read from the record that removed it. A path taken since is never overwritten.
+
+An orphan may belong to another computer, stopped before it could publish a file. That computer still has the contents: when it takes over again, it checks which of its blocks are left, and sends the others again. As long as nothing was published on a disk, no computer has taken it over, and `tgdisk gc` erases nothing.
 
 `tgdisk delete` removes a whole disk, after the word "delete" has been typed. It first checks that the two channels have the title of this disk, since their identifiers come from a file that can be changed by hand. It then deletes DATA, META, the local folders and, last, the section of the configuration: after an interruption, the same command finishes the work.
 

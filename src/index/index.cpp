@@ -238,13 +238,13 @@ bool Index::sent(std::int64_t ino) {
     return Statement(db_.get(), "SELECT 1 FROM inodes WHERE ino = ? AND current_gen IS NOT NULL", ino).step();
 }
 
-#define STAGED_COLUMNS "SELECT file, ino, complete, size, mtime_ns, ready_ns, base_size, frames FROM staged s "
+#define STAGED_COLUMNS "SELECT file, ino, complete, size, mtime_ns, ready_ns, base_size, frames, seq FROM staged s "
 
 std::vector<StagedFile> Index::read_staged(Statement row) {
     std::vector<StagedFile> files;
     while (row.step())
         files.push_back({row.text(0), row.integer(1), row.integer(2) != 0, static_cast<std::uint64_t>(row.integer(3)),
-                         row.integer(4), row.integer(5), static_cast<std::uint64_t>(row.integer(6)), row.blob(7)});
+                         row.integer(4), row.integer(5), static_cast<std::uint64_t>(row.integer(6)), row.blob(7), row.integer(8)});
     return files;
 }
 
@@ -267,14 +267,14 @@ std::variant<StagedFile, std::int64_t> Index::next_staged(std::int64_t now_ns, s
     names = '[' + names + ']';
     // A time too far ahead comes from a clock that was set back since.
     auto ready = read_staged(Statement(db_.get(), STAGED_COLUMNS R"(
-        WHERE complete = 1 AND ready_ns NOT BETWEEN ?1 + 1 AND ?1 + ?2
+        WHERE complete = 1 AND seq = 0 AND ready_ns NOT BETWEEN ?1 + 1 AND ?1 + ?2
           AND NOT EXISTS (SELECT 1 FROM staged WHERE ino = s.ino AND complete = 0)
           AND file NOT IN (SELECT value FROM json_each(?3)) ORDER BY rowid LIMIT 1)",
                                        now_ns, quiet_ns, names));
     if (!ready.empty()) return std::move(ready.front());
     Statement next(db_.get(), R"(
         SELECT coalesce(min(ready_ns), 0) FROM staged s
-        WHERE complete = 1 AND NOT EXISTS (SELECT 1 FROM staged WHERE ino = s.ino AND complete = 0)
+        WHERE complete = 1 AND seq = 0 AND NOT EXISTS (SELECT 1 FROM staged WHERE ino = s.ino AND complete = 0)
           AND file NOT IN (SELECT value FROM json_each(?)))",
                    names);
     next.step();
@@ -283,9 +283,10 @@ std::variant<StagedFile, std::int64_t> Index::next_staged(std::int64_t now_ns, s
 
 void Index::stage(const StagedFile& file, const File& base) {
     Statement(db_.get(), R"(
-        INSERT INTO staged (file, ino, complete, size, mtime_ns, ready_ns, base_size, frames) VALUES (?, ?, ?, ?, ?, ?, ?, ?))",
+        INSERT INTO staged (file, ino, complete, size, mtime_ns, ready_ns, base_size, frames, seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?))",
               file.file, file.ino, std::int64_t{file.complete}, static_cast<std::int64_t>(file.size), file.mtime_ns,
-              file.ready_ns, static_cast<std::int64_t>(file.base_size), file.frames)
+              file.ready_ns, static_cast<std::int64_t>(file.base_size), file.frames, file.seq)
         .step();
     for (std::size_t i = 0; i < base.blocks.size(); ++i)
         Statement(db_.get(), R"(
@@ -311,9 +312,10 @@ File Index::staged_base(const std::string& file) {
 
 void Index::update_staged(const StagedFile& file) {
     Statement(db_.get(), R"(
-        UPDATE staged SET ino = ?, complete = ?, size = ?, mtime_ns = ?, ready_ns = ?, base_size = ?, frames = ? WHERE file = ?)",
+        UPDATE staged SET ino = ?, complete = ?, size = ?, mtime_ns = ?, ready_ns = ?, base_size = ?, frames = ?, seq = ?
+        WHERE file = ?)",
               file.ino, std::int64_t{file.complete}, static_cast<std::int64_t>(file.size), file.mtime_ns, file.ready_ns,
-              static_cast<std::int64_t>(file.base_size), file.frames, file.file)
+              static_cast<std::int64_t>(file.base_size), file.frames, file.seq, file.file)
         .step();
 }
 
@@ -323,6 +325,14 @@ void Index::complete_staged(const StagedFile& file) {
 }
 
 void Index::unstage(const std::string& file) { Statement(db_.get(), "DELETE FROM staged WHERE file = ?", file).step(); }
+
+std::vector<StagedFile> Index::unstage_published() {
+    auto files = read_staged(Statement(db_.get(), STAGED_COLUMNS "WHERE seq BETWEEN 1 AND ?", published_seq()));
+    transaction([&] {
+        for (const auto& file : files) unstage(file.file);
+    });
+    return files;
+}
 
 void Index::move_staged(std::int64_t from, std::int64_t to) {
     Statement(db_.get(), "DELETE FROM staged WHERE ino = ?", to).step();

@@ -131,6 +131,7 @@ void FileSystemCore::recover() {
     fs::remove_all(write_->folder / "upload");
     fs::create_directories(write_->folder / "upload");
     fs::create_directories(staging);
+    index_.unstage_published();  // their files are deleted below
     make_private(staging);  // contents of the user's files
     make_private(write_->folder / "upload");
 
@@ -426,6 +427,7 @@ Status FileSystemCore::prepare(Node& node, std::uint64_t kept) {
     parts.complete = false;
     parts.size = kept;
     parts.ready_ns = 0;
+    parts.seq = 0;
     parts.base_size = std::min(parts.base_size, kept);
     const auto path = write_->staging() / parts.file;
     try {
@@ -790,11 +792,11 @@ Status FileSystemCore::set_mtime(std::int64_t ino, std::int64_t mtime_ns) {
         if (!entry) return Errc::not_found;
         if (const auto node = nodes_.find(ino); node != nodes_.end() && node->second->writing) {
             node->second->mtime_ns = mtime_ns;
-        } else if (!index_.staged(ino).empty()) {
-            index_.set_staged_mtime(ino, mtime_ns);
         } else if (entry->mtime_ns != mtime_ns && ino != 1) {
             index_.transaction([&] {
-                record(index_, "setattr", index_.path(ino).value(), std::format(R"(,"mtime_ns":{})", mtime_ns), write_->writer);
+                index_.set_staged_mtime(ino, mtime_ns);  // contents not sent yet will be published with this date
+                if (std::ranges::all_of(index_.staged(ino), [](const StagedFile& file) { return file.seq != 0; }))
+                    record(index_, "setattr", index_.path(ino).value(), std::format(R"(,"mtime_ns":{})", mtime_ns), write_->writer);
             });
             changed();
         }

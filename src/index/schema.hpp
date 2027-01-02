@@ -104,6 +104,10 @@ CREATE TABLE staged_base (               -- these blocks. A copy: the older vers
   frame_hashes BLOB NOT NULL,            -- empty if unknown, or known by the table `blocks`
   PRIMARY KEY (file, block_index)
 );
+)",
+                                              R"(
+-- Operation that publishes these contents once they are sent, 0 before: the copy stays until META knows it.
+ALTER TABLE staged ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;
 )"};
 
 }  // namespace tgdisk

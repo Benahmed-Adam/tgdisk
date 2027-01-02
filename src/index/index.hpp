@@ -53,6 +53,10 @@ struct StagedFile {
     std::uint64_t base_size = 0;
     Bytes frames;
 
+    // Once they are sent, the operation that publishes them: this copy stays until META knows it, because the "tgdisk gc" of
+    // another computer erases the blocks that META does not know. 0 before.
+    std::int64_t seq = 0;
+
     struct Part {
         bool staged;  // in the staging folder
         std::uint64_t end;
@@ -131,6 +135,7 @@ public:
     void update_staged(const StagedFile& file);
     void complete_staged(const StagedFile& file);  // replaces the previous complete contents
     void unstage(const std::string& file);
+    std::vector<StagedFile> unstage_published();  // those META now knows
     void move_staged(std::int64_t from, std::int64_t to);  // replaces those of `to`
     void set_staged_mtime(std::int64_t ino, std::int64_t mtime_ns);
     std::map<std::uint32_t, BlockRef> staged_blocks(std::int64_t ino);  // message_id 0: upload not confirmed

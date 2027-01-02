@@ -456,8 +456,12 @@ TEST_CASE("write: a version sent but not published survives a rebuild, whatever 
     Machine first(channels), second(channels);
     first.put("version 1", "/a.txt");
     std::string expected, step_cut = "append", again;
+    std::size_t sent = 4;
     std::function<void(Disk&)> elsewhere = [](Disk& disk) { disk.save("/b.txt", "other"); };
-    SECTION("nothing on this file") { expected = "/a.txt: version 2\n/b.txt: other\n"; }
+    SECTION("nothing on this file") {
+        expected = "/a.txt: version 2\n/b.txt: other\n";
+        sent = 3;  // version 2 only once
+    }
     SECTION("nothing on this file, changed again here") {
         again = "version 3";
         expected = "/a.txt: version 3\n/b.txt: other\n";
@@ -465,6 +469,7 @@ TEST_CASE("write: a version sent but not published survives a rebuild, whatever 
     SECTION("moved it") {
         elsewhere = [](Disk& disk) { REQUIRE_FALSE(disk.core->rename(Disk::path("/a.txt"), Disk::path("/b.txt"), false)); };
         expected = "/b.txt: version 2\n";
+        sent = 2;
     }
     SECTION("changed it") {
         elsewhere = [](Disk& disk) { disk.save("/a.txt", "other"); };
@@ -482,6 +487,7 @@ TEST_CASE("write: a version sent but not published survives a rebuild, whatever 
         step_cut = "append:sent";
         elsewhere = [](Disk& disk) { disk.save("/a.txt", "other"); };
         expected = "/a.txt: other\n";
+        sent = 3;
     }
     {
         Disk disk(first, channels);
@@ -495,7 +501,7 @@ TEST_CASE("write: a version sent but not published survives a rebuild, whatever 
         disk.save("/a.txt", "version 2");
         for (int i = 0; i < 1000 && !cut; ++i) std::this_thread::sleep_for(1ms);
         REQUIRE(cut);
-        REQUIRE(disk.staged_files(first) == 0);  // only DATA has it now
+        REQUIRE(disk.staged_files(first) == 1);  // kept until META knows it
         if (!again.empty()) disk.save("/a.txt", again);
         disk.end();
     }
@@ -521,9 +527,134 @@ TEST_CASE("write: a version sent but not published survives a rebuild, whatever 
         disk.settle();
         CHECK(contents(disk) == expected);
     }
+    CHECK(first.sent() == sent);
     second.rebuild();
     Disk disk(second, channels);
     CHECK(contents(disk) == expected);
+}
+
+TEST_CASE("write: what was not published yet survives the gc of another computer") {
+    const Folder channels;
+    Machine first(channels), second(channels);
+    first.put("other", "/b.txt");
+    auto expected = random_content(3 * block);
+    const auto change = [&](Disk& disk, std::uint64_t offset, std::string_view text) {
+        const auto handle = disk.open("/a.bin");
+        CHECK(disk.write(handle, offset, text));
+        disk.core->close(handle);
+        expected.replace(offset, text.size(), text);
+    };
+    std::uint32_t days = 0;
+    std::int64_t mtime_ns = 0;
+    std::size_t orphans = 3, sent = 4;
+    bool behind = true;  // META will have moved on without what waits to be published
+    std::atomic<bool> cut = false;
+    const auto stop = [&] {
+        cut = true;
+        throw Error("cut");
+    };
+    const auto wait = [&] {
+        for (int i = 0; i < 1000 && !cut; ++i) std::this_thread::sleep_for(1ms);
+        REQUIRE(cut);
+    };
+    {
+        Disk disk(first, channels);
+        disk.settle();
+        const auto refuse_journal = [&] {
+            disk.meta.hook = [&](std::string_view step) {
+                if (step == "append") stop();
+            };
+        };
+        SECTION("sent, not published") {
+            refuse_journal();
+            disk.save("/a.bin", expected);
+            wait();
+            SECTION("as is") {}
+            SECTION("as is, except the date, and not old enough to be erased") {
+                REQUIRE_FALSE(disk.core->set_mtime(disk.core->stat(Disk::path("/a.bin"))->ino, mtime_ns = 123));
+                CHECK(disk.core->stat(Disk::path("/a.bin"))->mtime_ns == mtime_ns);
+                days = 7;
+                orphans = 0;
+            }
+            SECTION("then changed in part") { change(disk, block + 5, "changed"); }
+        }
+        SECTION("changed in part, sent, not published") {
+            disk.save("/a.bin", expected);
+            disk.settle();
+            refuse_journal();
+            change(disk, block + 5, "changed");
+            wait();
+            orphans = 1;
+            sent = 5;
+        }
+        SECTION("sent in part") {
+            disk.data.hook = [&, puts = 0](std::string_view step) mutable {
+                if (step == "put" && ++puts > 2) stop();
+            };
+            disk.save("/a.bin", expected);
+            wait();
+            orphans = 2;
+            behind = false;
+        }
+    }
+    second.rebuild();
+    second.take_over();
+    std::this_thread::sleep_for(1100ms);  // the dates of the messages are in seconds
+    {
+        Index index(second.index_file);
+        CHECK(collect_garbage(index, second.data, second.meta, second.writer, days, false).orphans == orphans);
+    }
+    if (behind) first.rebuild();
+    first.take_over();
+    {
+        Disk disk(first, channels);
+        CHECK((disk.read("/a.bin") == expected));
+        disk.settle();
+        CHECK(disk.staged_files(first) == 0);
+        CHECK(disk.limit->used == 0);
+        CHECK((disk.read("/a.bin") == expected));
+    }
+    CHECK(first.sent() == sent);
+    second.rebuild();
+    CHECK((second.get("/a.bin") == expected));
+    Index index(second.index_file);
+    CHECK(verify(index, second.data, true) == 0);
+    if (mtime_ns != 0) CHECK(index.stat(Disk::path("/a.bin"))->mtime_ns == mtime_ns);
+}
+
+TEST_CASE("write: a file sent keeps its copy until it is published, by the disk or by a command") {
+    const Folder channels;
+    Machine machine(channels);
+    auto expected = random_content(block + 10);
+    std::atomic<bool> refuse = true, refused = false;
+    {
+        Disk disk(machine, channels);
+        disk.settle();
+        disk.meta.hook = [&](std::string_view step) {
+            if (step != "append" || !refuse) return;
+            refused = true;
+            throw Error("cut");
+        };
+        disk.save("/a.bin", expected);
+        for (int i = 0; i < 1000 && !refused; ++i) std::this_thread::sleep_for(1ms);
+        CHECK(disk.staged_files(machine) == 1);
+        SECTION("by the disk, and changed in the meantime") {
+            const auto handle = disk.open("/a.bin");
+            CHECK(disk.write(handle, 5, "changed"));
+            disk.core->close(handle);
+            expected.replace(5, 7, "changed");
+            refuse = false;
+            disk.settle();
+            CHECK(disk.staged_files(machine) == 0);
+            CHECK(disk.limit->used == 0);
+        }
+        SECTION("by a command") {}
+    }
+    machine.put("other", "/b.txt");  // publishes all that waits
+    Disk disk(machine, channels);
+    CHECK(disk.staged_files(machine) == 0);
+    CHECK(disk.core->waiting().files == 0);
+    CHECK((disk.read("/a.bin") == expected));
 }
 
 TEST_CASE("write: a file opened again while another program closes it stays the same for everyone") {
@@ -851,6 +982,37 @@ TEST_CASE("gc erases what is old enough and nothing else, verify sees what is mi
     CHECK(verify(rebuilt, machine.data, true) == 1);
     machine.data.remove(std::vector{last.id}).get();
     CHECK(verify(rebuilt, machine.data, false) == 1);
+}
+
+TEST_CASE("a version erased before it was published does not replace the older one") {
+    const Folder channels;
+    Machine first(channels), second(channels);
+    first.put("version 1", "/a.txt");
+    first.meta.hook = [](std::string_view step) {
+        if (step == "append") throw Error("cut");
+    };
+    CHECK_THROWS(first.put("version 2", "/a.txt"));  // "tgdisk put" keeps no copy
+    first.meta.hook = [](std::string_view) {};
+    second.rebuild();
+    second.take_over();
+    std::this_thread::sleep_for(1100ms);  // the dates of the messages are in seconds
+    {
+        Index index(second.index_file);
+        CHECK(collect_garbage(index, second.data, second.meta, second.writer, 0, false).orphans == 1);
+    }
+    first.rebuild();
+    CHECK(first.get("/a.txt") == "version 1");
+}
+
+TEST_CASE("gc leaves a disk where nothing was published yet: another computer may be sending its first file") {
+    const Folder channels;
+    Machine machine(channels);
+    write_file(machine.folder.path / "first", "x");
+    machine.data.put(random_id(), machine.folder.path / "first").get();
+    std::this_thread::sleep_for(1100ms);  // the dates of the messages are in seconds
+    Index index(machine.index_file);
+    CHECK(collect_garbage(index, machine.data, machine.meta, machine.writer, 0, false).orphans == 0);
+    CHECK(machine.sent() == 1);
 }
 
 TEST_CASE("deleted files come back without being sent again, until gc") {

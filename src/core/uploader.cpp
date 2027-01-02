@@ -166,6 +166,13 @@ void Uploader::flush() {
     sync(index_, index_mutex_, meta_);
     if (since_checkpoint_) ++*since_checkpoint_;
     flush_at_.reset();
+
+    const std::lock_guard lock(index_mutex_);
+    for (const auto& staged : index_.unstage_published()) {
+        std::error_code ignored;  // a file left behind is deleted at the next start
+        fs::remove(options_.staging() / staged.file, ignored);
+        options_.limit->used -= staged.staged_bytes(0, staged.size);
+    }
 }
 
 // Called when no file is ready to leave. Only speeds up the rebuilds: a failure is not worth delaying the next file.
@@ -194,7 +201,6 @@ bool Uploader::current(const StagedFile& staged) {
 }
 
 void Uploader::send(const StagedFile& staged) {
-    const auto local = options_.staging() / staged.file;
     std::optional<LocalFile> source;
     File base;
     File previous;
@@ -210,7 +216,7 @@ void Uploader::send(const StagedFile& staged) {
         if (!current(staged)) return;
         name = index_.path(staged.ino).value().str();
         try {
-            source.emplace(local, false);
+            source.emplace(options_.staging() / staged.file, false);
         } catch (const std::exception& error) {
             throw unreadable(error);
         }
@@ -315,19 +321,16 @@ void Uploader::send(const StagedFile& staged) {
         file.blocks.push_back(std::move(block));
     }
 
-    {
-        const std::lock_guard lock(index_mutex_);
-        if (!current(staged)) return;
-        index_.transaction([&] {
-            // The name and the date may have changed during the upload.
-            record_file(index_, index_.path(staged.ino).value(), file, index_.staged(staged.file)->mtime_ns, options_.writer);
-            index_.forget_staged_blocks(staged.ino);
-            index_.unstage(staged.file);
-        });
-    }
-    std::error_code ignored;  // a file left behind is deleted at the next start
-    fs::remove(local, ignored);
-    options_.limit->used -= staged.staged_bytes(0, staged.size);
+    const std::lock_guard lock(index_mutex_);
+    if (!current(staged)) return;
+    index_.transaction([&] {
+        // The name and the date may have changed during the upload.
+        auto done = index_.staged(staged.file).value();
+        record_file(index_, index_.path(staged.ino).value(), file, done.mtime_ns, options_.writer);
+        index_.forget_staged_blocks(staged.ino);
+        done.seq = index_.head().seq;
+        index_.update_staged(done);
+    });
 }
 
 }  // namespace tgdisk

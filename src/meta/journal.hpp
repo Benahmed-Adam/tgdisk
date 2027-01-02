@@ -21,7 +21,7 @@ void commit_file(Index& index, const TgPath& path, const File& file, std::int64_
 // Throws WriteRefused if another machine was the last to write: it may still be writing.
 void check_writer(Index& index, const Id& writer);
 // Makes this machine the one that writes.
-void take_over(Index& index, MetaLog& meta, const Id& writer);
+void take_over(Index& index, BlockStore& data, MetaLog& meta, const Id& writer);
 
 // Publishes the pending records to META. Throws WriteRefused if META has moved on without this index: publishing on top would
 // create two competing continuations of the journal, and no rebuild would be possible any more. `mutex` guards the index and

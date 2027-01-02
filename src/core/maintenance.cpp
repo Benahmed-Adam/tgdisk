@@ -68,6 +68,7 @@ std::size_t verify(Index& index, BlockStore& data, bool deep) {
 Garbage collect_garbage(Index& index, BlockStore& data, MetaLog& meta, const Id& writer, std::uint32_t days, bool dry_run) {
     sync(index, meta);
     check_writer(index, writer);
+    if (!index.writer()) return {};  // nothing was ever published: these blocks may be the first ones of another computer
     const auto limit = now_ns() - days * day_ns;
     const auto expired = index.expired_blocks(limit);
     const auto known = index.block_uids();
