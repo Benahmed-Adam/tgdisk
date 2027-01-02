@@ -95,6 +95,8 @@ public:
     std::optional<Entry> stat(std::int64_t ino);
     std::vector<Entry> list(const TgPath& path);
     std::vector<Entry> list(std::int64_t folder);
+    // The next files of the same folder, in the order of list().
+    std::vector<std::int64_t> files_after(std::int64_t ino, std::int64_t limit);
     // Current generation, or nullopt if the file has never been sent.
     std::optional<File> file(const TgPath& path);
     std::optional<File> file(std::int64_t ino);

@@ -105,6 +105,8 @@ private:
     int prefetching_ = 0;
     std::uint32_t group_size_ = largest_group;  // smaller when the network is slow
     std::map<Key, std::shared_ptr<Fetch>> fetches_;  // frames awaited or on their way
+    // Hash tables learned lately, for the files opened before they were.
+    std::map<BlockUid, Bytes> hashes_;
     std::vector<std::thread> threads_;
 };
 

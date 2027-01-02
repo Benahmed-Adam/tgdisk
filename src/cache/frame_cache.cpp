@@ -17,9 +17,14 @@ namespace tgdisk {
 namespace {
 
 // Simultaneous downloads, so that a folder of videos for which Explorer builds thumbnails does not saturate the
-// connection. Prefetching only takes half of them: a seek always finds a slot.
-constexpr int max_downloads = 4;
+// connection. Prefetching never takes all of them: a seek always finds a slot. It takes more for small blocks, which are mostly
+// waiting for an answer.
+constexpr int max_downloads = 6;
 constexpr int max_prefetches = 2;
+constexpr int max_small_prefetches = 4;
+constexpr std::size_t hashes_kept = 1000;  // up to 8 KiB each; a forgotten one only costs a second download
+
+bool is_small(const CachedBlock& block) { return frame_count(block.ref.data_size) <= largest_group; }
 
 std::uint64_t size_of_frame(const CachedBlock& block, std::uint32_t index) {
     const auto offset = std::uint64_t{index} * FrameCodec::frame_payload;
@@ -172,6 +177,8 @@ FrameCache::Frame FrameCache::read(const Block& block, std::uint32_t index) {
     const auto deadline = std::chrono::steady_clock::now() + options_.timeout;
     const Key key{block->ref.uid, index};
     std::unique_lock lock(mutex_);
+    if (const auto known = hashes_.find(key.uid); block->ref.frame_hashes.empty() && known != hashes_.end())
+        block->ref.frame_hashes = known->second;
     auto found = fetches_.find(key);
     if (found == fetches_.end()) {
         if (auto frame = load(key, *block)) return frame;
@@ -230,7 +237,9 @@ std::uint64_t FrameCache::used() {
 FrameCache::Group FrameCache::next() {
     std::shared_ptr<Fetch> first;
     for (const auto& [key, fetch] : fetches_) {
-        if (fetch->running || (fetch->priority == Priority::prefetch && prefetching_ == max_prefetches)) continue;
+        if (fetch->running || (fetch->priority == Priority::prefetch &&
+                               prefetching_ >= (is_small(*fetch->block) ? max_small_prefetches : max_prefetches)))
+            continue;
         if (!first || fetch->priority > first->priority ||
             (fetch->priority == first->priority && fetch->order < first->order))
             first = fetch;
@@ -239,7 +248,7 @@ FrameCache::Group FrameCache::next() {
     Group group{first};
     const auto count = frame_count(first->block->ref.data_size);
     const bool urgent = first->priority != Priority::prefetch;
-    const bool whole = urgent && storing_ && !first->alone && count <= largest_group;
+    const bool whole = urgent && storing_ && !first->alone && is_small(*first->block);
     while ((whole || !urgent) && group.size() < group_size_) {
         const Key key{first->key.uid, first->key.index + static_cast<std::uint32_t>(group.size())};
         auto found = fetches_.find(key);
@@ -289,7 +298,11 @@ void FrameCache::work() {
         // An application gives up after `timeout`: what it waits for must arrive well before.
         if (!error && taken > options_.timeout / 3) group_size_ = std::max(1u, static_cast<std::uint32_t>(group.size()) / 2);
         else if (!error && taken < options_.timeout / 10) group_size_ = std::min(largest_group, group_size_ * 2);
-        if (block->ref.frame_hashes.empty()) block->ref.frame_hashes = std::move(ref.frame_hashes);
+        if (block->ref.frame_hashes.empty() && !ref.frame_hashes.empty()) {
+            if (hashes_.size() == hashes_kept) hashes_.clear();
+            hashes_[ref.uid] = ref.frame_hashes;
+            block->ref.frame_hashes = std::move(ref.frame_hashes);
+        }
         if (priority == Priority::prefetch) --prefetching_;
         for (std::size_t i = 0; i < group.size(); ++i) {
             auto& fetch = *group[i];

@@ -108,6 +108,16 @@ std::optional<Entry> Index::stat(std::int64_t ino) {
 
 std::vector<Entry> Index::list(std::int64_t folder) { return entries("parent", folder); }
 
+std::vector<std::int64_t> Index::files_after(std::int64_t ino, std::int64_t limit) {
+    Statement row(db_.get(), R"(
+        SELECT next.ino FROM inodes this JOIN inodes next ON next.parent = this.parent AND next.name_key > this.name_key
+        WHERE this.ino = ? AND next.kind = 2 ORDER BY next.name_key LIMIT ?)",
+                  ino, limit);
+    std::vector<std::int64_t> files;
+    while (row.step()) files.push_back(row.integer(0));
+    return files;
+}
+
 std::vector<Entry> Index::list(const TgPath& path) {
     const auto inode = find(path);
     if (!inode) throw Error(std::format("{}: not found", path.str()));

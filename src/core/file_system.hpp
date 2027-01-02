@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <map>
 #include <span>
 #include <unordered_map>
@@ -110,6 +111,7 @@ private:
     std::shared_ptr<OpenFile> find(Handle handle);
     Handle add(std::shared_ptr<Node> node, bool write);
     std::shared_ptr<Node> load(const Entry& entry);
+    void follow(const Node& node);
     FrameCache::Frame frame(OpenFile& file, const CachedFile::Position& position, std::uint64_t needed);
 
     Status prepare(Node& node, std::uint64_t kept);
@@ -138,6 +140,12 @@ private:
     std::mutex index_mutex_;
     std::map<std::int64_t, std::shared_ptr<Node>> nodes_;  // open files, by inode
     std::optional<std::uint64_t> total_;                   // Index::total_size(), slow with many files: read once, then adjusted
+    // A program that reads the files of a folder one after the other, as a copy does.
+    struct Walk {
+        std::int64_t last, next;  // inodes of the file it reads, and of the one expected after it
+        int run;                  // files read in order
+    };
+    std::deque<Walk> walks_;  // the latest last
     std::string refusal_;                                  // why the disk became read-only
 
     const std::uint32_t prefetch_frames_;
