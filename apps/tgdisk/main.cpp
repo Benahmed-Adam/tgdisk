@@ -29,6 +29,9 @@ std::string ask(std::string_view question, bool secret) {
     return read_line(secret);
 }
 
+// The answer to a yes or no question: "y", "Y" and "Yes" are the same.
+bool answers(const std::string& text, char letter) { return !text.empty() && (text[0] | 0x20) == letter; }
+
 // Everything the commands share.
 struct Context {
     fs::path config_file;
@@ -302,7 +305,7 @@ void setup(Context& context, const fs::path& socket, const std::string& config_f
         }
         find_disks(context, client);
         list_disks(context);
-        while (config.disks.empty() || ask("\nCreate another disk? [y/N]", false).starts_with('y')) {
+        while (config.disks.empty() || answers(ask("\nCreate another disk? [y/N]", false), 'y')) {
             const auto answer = [](const std::string& question, const std::string& fallback) {
                 const auto text = ask(std::format("{} [{}]", question, fallback), false);
                 return text.empty() ? fallback : text;
@@ -312,7 +315,7 @@ void setup(Context& context, const fs::path& socket, const std::string& config_f
             const auto size = answer("Size, such as 500MB, 100GB or 2TB", "100GB");
             disk.letter = answer("Drive letter", free_letter(config));
             // Nobody else could read its files, but losing the passphrase loses them.
-            disk.encrypted = !answer("Encrypt its files, with a passphrase? y or n", "y").starts_with('n');
+            disk.encrypted = !answers(answer("Encrypt its files, with a passphrase? y or n", "y"), 'n');
             try {
                 disk.size = parse_size(size);
                 create(context, disk, client);
