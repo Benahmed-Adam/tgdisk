@@ -21,6 +21,11 @@ namespace {
 
 constexpr int frames_before_prefetch = 3;
 constexpr std::uint32_t first_window = 4;
+constexpr int files_before_prefetch = 3;
+constexpr std::int64_t files_ahead = 8;
+// Explorer reads the beginning of each video of a folder for its thumbnail: the next ones must not come for nothing.
+constexpr std::uint64_t largest_file_ahead = largest_group * FrameCodec::frame_payload;
+constexpr std::size_t known_walks = 8;  // several programs, or several folders, at once
 constexpr std::uint64_t copied_at_once = 1 << 20;
 
 // No exception may cross the disk driver.
@@ -73,6 +78,7 @@ struct FileSystemCore::OpenFile {
     Handle handle;
     std::shared_ptr<Node> node;
     bool write;
+    std::atomic<bool> begun = false;  // its beginning was read
     std::atomic<bool> dated = false;  // the program chose the date: what it writes next through this handle keeps it
 
     std::mutex mutex;  // guards what follows
@@ -404,6 +410,7 @@ Result<std::size_t> FileSystemCore::read(Handle handle, std::uint64_t offset, st
         const auto file = find(handle);
         if (!file) return Errc::bad_handle;
         auto& node = *file->node;
+        if (offset == 0 && !file->begun.exchange(true)) follow(node);
         std::size_t done = 0;
         while (done < out.size()) {
             StagedFile::Part part{};
@@ -859,6 +866,44 @@ FileSystemCore::Waiting FileSystemCore::waiting() {
     }
     if (waiting.problem.empty() && uploader_) waiting.problem = uploader_->error();
     return waiting;
+}
+
+// A program begins to read this file. If it is going through the folder, requests the next files: for small ones, most of the time
+// goes in waiting for the answer of Telegram, which several files can do together.
+void FileSystemCore::follow(const Node& node) try {
+    std::vector<std::pair<FrameCache::Block, std::uint32_t>> frames;
+    {
+        const Lock lock(index_mutex_);
+        const auto ino = node.ino;
+        if (ino == 0 || std::ranges::find(walks_, ino, &Walk::last) != walks_.end()) return;
+        Walk walk{ino, 0, 1};
+        if (const auto known = std::ranges::find(walks_, ino, &Walk::next); known != walks_.end()) {
+            walk.run = known->run + 1;
+            walks_.erase(known);
+        }
+        const auto files = index_.files_after(ino, walk.run < files_before_prefetch ? 1 : files_ahead);
+        if (files.empty()) return;
+        walk.next = files.front();
+        walks_.push_back(walk);
+        if (walks_.size() > known_walks) walks_.pop_front();
+        if (walk.run < files_before_prefetch) return;
+        for (const auto next : files) {
+            if (frames.size() >= prefetch_frames_) break;
+            if (!index_.staged(next).empty()) continue;  // it is on this computer
+            auto contents = index_.file(next);
+            if (!contents) continue;
+            const CachedFile sent(std::move(*contents));
+            if (sent.size() > largest_file_ahead) continue;
+            for (std::uint64_t offset = 0; offset < sent.size() && frames.size() < prefetch_frames_;) {
+                const auto position = sent.locate(offset);
+                frames.emplace_back(*position.block, position.frame);
+                offset = position.end;
+            }
+        }
+    }
+    cache_.prefetch(frames, 0);  // on behalf of no handle: this one closes before the next file is read
+} catch (const std::exception& error) {
+    spdlog::warn("next files of the folder not read ahead: {}", error.what());  // the file itself is fine
 }
 
 // Returns a frame, and requests the next ones if the read is sequential. Those from `needed` are of no use any more.

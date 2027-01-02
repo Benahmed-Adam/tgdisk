@@ -276,6 +276,86 @@ TEST_CASE("disk: prefetching follows a sequential read and stops at a seek") {
     CHECK(cached(machine) == 39 + 5 + 32 + 1);
 }
 
+TEST_CASE("disk: reading the files of a folder in order brings the next ones") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.frames_per_block = 20;
+    std::vector<std::string> contents;
+    const auto path = [](std::string_view folder, int i) { return std::format("/{}/{:02}.bin", folder, i); };
+    for (int i = 0; i < 14; ++i) machine.put(contents.emplace_back(random_content(i % 3 == 0 ? frame + 10 : 100)), path("a", i));
+    for (int i = 0; i < 5; ++i) machine.put("content", path("b", i));
+    machine.put("content", "/a/05 folder/file.bin");
+    machine.rebuild();  // the index no longer knows the hashes
+    Disk disk(machine, channels);
+    const auto read = [&](const std::string& file) {
+        const auto handle = disk.open(file);
+        const auto read = disk.read(handle, 0, 2 * frame);
+        disk.core.close(handle);
+        return read;
+    };
+    const auto downloaded = [&] {
+        const std::lock_guard lock(disk.network.mutex);
+        return disk.network.reads.size();
+    };
+    const auto settled = [&](std::size_t count) {
+        const bool reached = eventually([&] { return downloaded() == count; });
+        std::this_thread::sleep_for(50ms);
+        return reached && downloaded() == count;
+    };
+
+    SECTION("a whole folder, each file downloaded once") {
+        for (int i = 0; i < 2; ++i) CHECK((read(path("a", i)) == contents[i]));
+        CHECK(settled(2));
+        CHECK((read(path("a", 2)) == contents[2]));
+        CHECK(settled(3 + 8));
+        for (int i = 3; i < 14; ++i) CHECK((read(path("a", i)) == contents[i]));
+        CHECK(settled(14));
+    }
+    SECTION("two folders at the same time, and a file opened twice") {
+        for (int i = 0; i < 3; ++i)
+            for (const auto* folder : {"a", "b", "b"}) read(path(folder, i));
+        CHECK(settled(3 + 8 + 5));
+    }
+    SECTION("not in order") {
+        for (const int i : {0, 2, 4, 6, 5, 4, 3}) read(path("a", i));
+        CHECK(settled(6));
+    }
+    SECTION("a file opened before it arrives, and read after") {
+        const auto handle = disk.open(path("a", 3));
+        for (int i = 0; i < 3; ++i) read(path("a", i));
+        REQUIRE(settled(3 + 8));
+        CHECK((disk.read(handle, 0, 2 * frame) == contents[3]));
+        CHECK(settled(3 + 9));  // and the next file of the folder
+        CHECK(disk.network.count(Priority::interactive) == 3);
+    }
+    SECTION("a file opened while it arrives") {
+        for (int i = 0; i < 2; ++i) read(path("a", i));
+        disk.network.set(disk.network.offline, true);
+        auto third = std::async(std::launch::async, [&] { return read(path("a", 2)); });
+        REQUIRE(eventually([&] { return disk.network.count(Priority::prefetch) == 4; }));
+        const auto handle = disk.open(path("a", 3));
+        auto next = std::async(std::launch::async, [&] { return disk.read(handle, 0, 2 * frame); });
+        std::this_thread::sleep_for(50ms);
+        disk.network.set(disk.network.offline, false);
+        CHECK((third.get() == contents[2]));
+        CHECK((next.get() == contents[3]));
+        CHECK(settled(3 + 9));
+    }
+}
+
+TEST_CASE("disk: a large file is not read ahead with its folder, the small ones after it are") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.frames_per_block = 100;
+    for (const auto* name : {"/a.bin", "/b.bin", "/c.bin", "/e.bin"}) machine.put("content", name);
+    machine.put(random_content(9 * frame), "/d.bin");
+    Disk disk(machine, channels);
+    for (const auto* name : {"/a.bin", "/b.bin", "/c.bin"}) disk.read(disk.open(name), 0, 100);
+    REQUIRE(eventually([&] { return cached(machine) == 4; }));
+    std::this_thread::sleep_for(50ms);
+    CHECK(cached(machine) == 4);
+}
+
 TEST_CASE("disk: offline, the cache stays readable and the rest fails after the timeout") {
     const Folder channels;
     Machine machine(channels);
