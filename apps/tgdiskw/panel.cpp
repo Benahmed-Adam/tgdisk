@@ -28,6 +28,15 @@ std::string name_buttons(std::string text) {
     return text;
 }
 
+std::string last_lines(std::string text, std::size_t limit) {
+    text.erase(text.find_last_not_of('\n') + 1);
+    if (text.size() <= limit) return text;
+    auto start = text.size() - limit;
+    if (const auto line = text.find('\n', start - 1); line != text.npos) start = line + 1;
+    while (start < text.size() && (text[start] & 0xC0) == 0x80) ++start;  // inside a character, in UTF-8
+    return text.substr(start);
+}
+
 Status parse_status(const std::string& answer) {
     const auto text = name_buttons(answer);
     constexpr std::string_view connection = "Telegram: ", cache = "Cache: ", waiting = "waiting to be sent: ",
