@@ -258,16 +258,23 @@ std::optional<StagedFile> Index::staged(const std::string& file) {
     return std::move(found.front());
 }
 
-std::variant<StagedFile, std::int64_t> Index::next_staged(std::int64_t now_ns, std::int64_t quiet_ns) {
+std::variant<StagedFile, std::int64_t> Index::next_staged(std::int64_t now_ns, std::int64_t quiet_ns,
+                                                          const std::set<std::string>& skipped) {
+    std::string names;  // random hexadecimal ones: nothing to escape
+    for (const auto& name : skipped) names += std::format("{}\"{}\"", names.empty() ? "" : ",", name);
+    names = '[' + names + ']';
     // A time too far ahead comes from a clock that was set back since.
     auto ready = read_staged(Statement(db_.get(), STAGED_COLUMNS R"(
         WHERE complete = 1 AND ready_ns NOT BETWEEN ?1 + 1 AND ?1 + ?2
-          AND NOT EXISTS (SELECT 1 FROM staged WHERE ino = s.ino AND complete = 0) ORDER BY rowid LIMIT 1)",
-                                       now_ns, quiet_ns));
+          AND NOT EXISTS (SELECT 1 FROM staged WHERE ino = s.ino AND complete = 0)
+          AND file NOT IN (SELECT value FROM json_each(?3)) ORDER BY rowid LIMIT 1)",
+                                       now_ns, quiet_ns, names));
     if (!ready.empty()) return std::move(ready.front());
     Statement next(db_.get(), R"(
         SELECT coalesce(min(ready_ns), 0) FROM staged s
-        WHERE complete = 1 AND NOT EXISTS (SELECT 1 FROM staged WHERE ino = s.ino AND complete = 0))");
+        WHERE complete = 1 AND NOT EXISTS (SELECT 1 FROM staged WHERE ino = s.ino AND complete = 0)
+          AND file NOT IN (SELECT value FROM json_each(?)))",
+                   names);
     next.step();
     return next.integer(0);
 }
