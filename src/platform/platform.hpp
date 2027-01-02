@@ -94,7 +94,8 @@ std::int64_t from_filetime(std::int64_t time);
 std::string local_time(std::int64_t time_ns);
 
 std::string read_file(const std::filesystem::path& file);
-// Goes through a renamed temporary file: a crash never leaves a truncated file.
-void write_file(const std::filesystem::path& file, std::string_view content);
+// Goes through a renamed temporary file: a crash never leaves a truncated file, and a power cut neither if `durable`, which is
+// slower.
+void write_file(const std::filesystem::path& file, std::string_view content, bool durable = true);
 
 }  // namespace tgdisk
