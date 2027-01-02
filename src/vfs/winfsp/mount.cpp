@@ -257,7 +257,8 @@ private:
             auto node = std::make_unique<Node>(Node{std::move(path), *entry});
             if (!entry->directory) {
                 const bool write = (access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
-                const auto handle = core.open(node->path, write ? OpenMode::write : OpenMode::read);
+                const bool contents = (access & (FILE_READ_DATA | FILE_EXECUTE)) != 0;
+                const auto handle = core.open(node->path, write ? OpenMode::write : OpenMode::read, contents);
                 if (!handle) return to_status(handle.error());
                 node->handle = *handle;
             }

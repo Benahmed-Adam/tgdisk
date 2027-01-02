@@ -368,6 +368,34 @@ TEST_CASE("disk: very old and very late dates stay as close as possible") {
     CHECK(mtime_ns(disk.path("a.txt")) == before);
 }
 
+TEST_CASE("disk: a file whose local copy has disappeared can still be deleted, renamed or saved again") {
+    const Folder channels;
+    Machine machine(channels);
+    const auto options = writing(machine);
+    Disk disk(machine, channels, options);  // never started: nothing is sent
+    const auto away = machine.folder.path / "away";
+    for (const auto* name : {"deleted.txt", "saved.txt", "kept.txt"}) write_file(disk.path(name), "content");
+    fs::rename(options.staging(), away);
+    fs::create_directories(options.staging());
+
+    CHECK_THROWS(read_file(disk.path("kept.txt")));
+    {
+        std::ofstream file(disk.path("kept.txt"), std::ios::binary | std::ios::app);
+        file << "more" << std::flush;
+        CHECK_FALSE(file);  // what was there before would be lost
+    }
+    CHECK(DeleteFileW(native(disk.path("deleted.txt")).c_str()));
+    CHECK(MoveFileW(native(disk.path("kept.txt")).c_str(), native(disk.path("renamed.txt")).c_str()));
+    std::ofstream(disk.path("saved.txt"), std::ios::binary) << "again";
+    CHECK(read_file(disk.path("saved.txt")) == "again");
+    CHECK(names(disk.path("")) == std::vector<std::string>{"renamed.txt", "saved.txt"});
+
+    for (const auto& copy : fs::directory_iterator(away)) fs::rename(copy, options.staging() / copy.path().filename());
+    CHECK(read_file(disk.path("renamed.txt")) == "content");
+    for (const auto* name : {"renamed.txt", "saved.txt"}) CHECK(DeleteFileW(native(disk.path(name)).c_str()));
+    CHECK(options.limit->used == 0);
+}
+
 TEST_CASE("disk: several programs write at once") {
     const Folder channels;
     Machine machine(channels);

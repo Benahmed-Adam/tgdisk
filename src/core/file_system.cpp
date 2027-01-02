@@ -59,7 +59,7 @@ struct FileSystemCore::Node {
     std::atomic<std::int64_t> mtime_ns = 0;
 
     std::shared_mutex mutex;  // guards what follows
-    LocalFile local;          // closed if the whole file is in `sent`
+    LocalFile local;          // closed if the whole file is in `sent`, or if it cannot be opened
     StagedFile parts;         // what goes to the index, except the size and the date, which are above
     std::uint64_t written = 0;  // where what programs wrote ends: the size may have been announced before the contents
 
@@ -291,7 +291,12 @@ std::shared_ptr<FileSystemCore::Node> FileSystemCore::load(const Entry& entry) {
     node->mtime_ns = entry.mtime_ns;
     for (const auto& staged : index_.staged(entry.ino)) {
         if (!staged.complete || !write_) continue;
-        node->local = LocalFile(write_->staging() / staged.file, false);
+        try {
+            node->local = LocalFile(write_->staging() / staged.file, false);
+        } catch (const std::system_error& error) {
+            // Deleting or renaming it, or saving it again, does not need its contents. Anything else fails.
+            spdlog::warn("{} cannot be read: {}", entry.name, error.what());
+        }
         node->parts = staged;
         node->sent = CachedFile(index_.staged_base(staged.file));
         if (node->sent.size() < staged.base_size) throw Error(entry.name + ": inconsistent size");
@@ -305,7 +310,7 @@ std::shared_ptr<FileSystemCore::Node> FileSystemCore::load(const Entry& entry) {
     return node;
 }
 
-Result<Handle> FileSystemCore::open(const TgPath& path, OpenMode mode) {
+Result<Handle> FileSystemCore::open(const TgPath& path, OpenMode mode, bool contents) {
     return guard([&]() -> Result<Handle> {
         const Lock lock(index_mutex_);
         const auto entry = index_.stat(path);
@@ -314,6 +319,7 @@ Result<Handle> FileSystemCore::open(const TgPath& path, OpenMode mode) {
         if (mode == OpenMode::write && !writable_) return Errc::read_only;
         const auto found = nodes_.find(entry->ino);
         const auto node = found != nodes_.end() ? found->second : load(*entry);
+        if (contents && !node->local && !node->parts.file.empty()) return Errc::io;
         nodes_[entry->ino] = node;
         return add(node, mode == OpenMode::write);
     });
