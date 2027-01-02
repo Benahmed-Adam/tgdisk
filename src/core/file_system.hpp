@@ -68,6 +68,7 @@ public:
     Result<std::size_t> read(Handle handle, std::uint64_t offset, std::span<std::byte> out);
     // Without `offset`, writes at the end. Without `extend`, leaves out what goes past the end.
     Result<std::size_t> write(Handle handle, std::optional<std::uint64_t> offset, View bytes, bool extend = true);
+    Status make_writable(Handle handle);  // one opened for reading, before anything else uses it
     Status resize(Handle handle, std::uint64_t size);
     Status sync(Handle handle);  // what is written then survives a power cut
     void close(Handle handle);

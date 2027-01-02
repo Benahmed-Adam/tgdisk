@@ -544,6 +544,18 @@ Result<std::size_t> FileSystemCore::write(Handle handle, std::optional<std::uint
     });
 }
 
+Status FileSystemCore::make_writable(Handle handle) {
+    return guard([&]() -> Status {
+        const auto file = find(handle);
+        if (!file) return Errc::bad_handle;
+        const Lock lock(index_mutex_);
+        if (!writable_) return Errc::read_only;
+        file->node->writers += !file->write;
+        file->write = true;
+        return std::nullopt;
+    });
+}
+
 Status FileSystemCore::resize(Handle handle, std::uint64_t size) {
     return guard([&]() -> Status {
         const auto file = find(handle);

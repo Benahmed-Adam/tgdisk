@@ -308,7 +308,11 @@ private:
     }
 
     static NTSTATUS overwrite(FSP_FILE_SYSTEM* disk, PVOID context, UINT32, BOOLEAN, UINT64, FSP_FSCTL_FILE_INFO* info) {
-        return self(disk).answer(self(disk).core_.resize(static_cast<Node*>(context)->handle, 0), context, info);
+        auto& core = self(disk).core_;
+        const auto handle = static_cast<Node*>(context)->handle;
+        // Windows also empties a file for a program that only asked to read it.
+        if (const auto error = core.make_writable(handle)) return to_status(*error);
+        return self(disk).answer(core.resize(handle, 0), context, info);
     }
 
     static NTSTATUS set_file_size(FSP_FILE_SYSTEM* disk, PVOID context, UINT64 size, BOOLEAN allocation, FSP_FSCTL_FILE_INFO* info) {

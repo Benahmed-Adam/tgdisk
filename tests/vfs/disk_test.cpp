@@ -395,6 +395,39 @@ TEST_CASE("disk: several programs write at once") {
     }
 }
 
+TEST_CASE("disk: a program that only asks to read can empty a file while opening it") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("sent", "/sent.txt");
+    machine.put("sent", "/kept.txt");
+    {
+        Disk disk(machine, channels, writing(machine));
+        disk.core.start(disk.meta);
+        write_file(disk.path("new.txt"), "new");
+        for (const auto* name : {"sent.txt", "new.txt"}) {
+            CHECK(open_error(disk.path(name), GENERIC_READ, CREATE_ALWAYS) == 0);
+            CHECK(read_file(disk.path(name)).empty());
+        }
+        // The program keeps its file open, and sees what another one writes to it.
+        const auto reader = CreateFileW(native(disk.path("sent.txt")).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, CREATE_ALWAYS, 0, nullptr);
+        REQUIRE(reader != INVALID_HANDLE_VALUE);
+        std::ofstream(disk.path("sent.txt"), std::ios::binary | std::ios::app) << "more";
+        char text[8]{};
+        DWORD count = 0;
+        CHECK(ReadFile(reader, text, sizeof(text), &count, nullptr));
+        CHECK(std::string(text, count) == "more");
+        CloseHandle(reader);
+        settle(disk);
+    }
+    CHECK(machine.get("/sent.txt") == "more");
+    CHECK(machine.get("/new.txt").empty());
+
+    const Disk read_only(machine, channels);
+    CHECK(open_error(read_only.path("kept.txt"), GENERIC_READ, CREATE_ALWAYS) != 0);
+    CHECK(read_file(read_only.path("kept.txt")) == "sent");
+}
+
 TEST_CASE("disk: Windows never keeps an old size") {
     const Folder channels;
     Machine machine(channels);
