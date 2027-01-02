@@ -20,7 +20,7 @@ Values marked "default" are starting points.
 | Access | Disks in Explorer, each with its own size | Status icons on files |
 | Writing | Creation, replacement and in-place modification | Publishing a file that is still open |
 | Machines | One writer at a time, handed over with `tgdisk takeover` | Several simultaneous writers |
-| Encryption | Chosen for each disk when it is created | Encrypting an existing disk, changing the passphrase |
+| Encryption | Chosen for each disk when it is created, with a passphrase that can change | Encrypting an existing disk |
 | Small files | One block per file | Grouping into packs |
 | Storage | Telegram, and a local folder for tests | S3 or other |
 

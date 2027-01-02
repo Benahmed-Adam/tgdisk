@@ -29,7 +29,8 @@ jobs:
           ref: ${{ steps.vcpkg.outputs.baseline }}
           path: vcpkg
       - run: ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
-      - run: choco install winfsp -y --no-progress
+      # Same version as in packaging/windows/build-installer.ps1.
+      - run: choco install winfsp --version 2.2.26323 -y --no-progress
 
       # TDLib takes long to compile: the dependencies are kept from one run to the next, even if what follows fails.
       - id: restored
