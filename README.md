@@ -109,7 +109,7 @@ tgdisk unmount    # unmounts the disks and stops the daemon
 - While the disks are mounted, the commands that use the index or the account are refused: run `tgdisk unmount` first. `ls` and `disks` remain possible.
 - The disks mount even without a network. Folders and contents already in the cache stay readable, the rest gives an error after 30 s.
 - If a disk cannot be mounted, because its letter is taken for example, the others are. `tgdisk status` gives the reason.
-- Thumbnails force Explorer to download the beginning of every image or video shown. Windows cannot turn them off for a single disk: choose the "Details" view, or tick "Always show icons, never thumbnails" in the folder options, which applies to all drives.
+- To make thumbnails, Explorer downloads the images shown in full, and several MB of each video. Windows then keeps the thumbnails, so this normally happens once on each computer. The "Details" view downloads less: about 1 MB for a photo, 1 to 2 MB for a video. Windows cannot turn thumbnails off for a single disk: choose that view, or tick "Always show icons, never thumbnails" in the folder options, which applies to all drives.
 - Daemon log: `%LOCALAPPDATA%\tgdisk\data\tgdiskd.log`. It records every Telegram read longer than 3 s, with the step that took the time.
 
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos: <https://github.com/winfsp/winfsp>
