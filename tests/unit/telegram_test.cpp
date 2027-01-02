@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "core/maintenance.hpp"
 #include "core/transfer.hpp"
 #include "folder.hpp"
 #include "meta/journal.hpp"
@@ -239,16 +240,6 @@ private:
                 }
                 return error("Message not found");
             }
-            case td_api::resendMessages::ID: {
-                auto messages = make_object<td_api::messages>();
-                for (const auto id : static_cast<td_api::resendMessages&>(function).message_ids_) {
-                    const auto message = failed.extract(id);
-                    if (message.empty()) return error("Message not found");
-                    std::erase_if(channels.at(message.mapped().chat).messages, [&](const Message& other) { return other.id == id; });
-                    messages->messages_.push_back(upload(message.mapped()));
-                }
-                return messages;
-            }
             case td_api::getMessage::ID: {
                 const auto& request = static_cast<td_api::getMessage&>(function);
                 if (!loaded.contains(request.chat_id_)) return error("Chat not found");
@@ -386,7 +377,6 @@ private:
         const auto old_id = upload.id;
         if (!failures.empty() && failures.front().method == 0) {
             upload.id = ++last_id * server_id + 1;  // the failed message changes its identifier, for a local one
-            failed[upload.id] = upload;
             channels.at(upload.chat).messages.push_back({upload.id, upload.caption, read_file(upload.path), true});
             auto message = make_object<td_api::message>();
             message->id_ = upload.id;
@@ -401,7 +391,6 @@ private:
     std::int64_t last_id = 0;
     std::set<std::int64_t> loaded;
     std::deque<Upload> uploads;
-    std::map<std::int64_t, Upload> failed;
 };
 
 // Client of an account whose session is already saved.
@@ -441,7 +430,8 @@ TEST_CASE("Telegram: put, rebuild and get succeed despite the imposed waits") {
     const auto client = connect(folder);
     TelegramStore data(client, -1);
     TelegramMetaLog meta(client, -2);
-    server.failures = {{td_api::sendMessage::ID, 429, flood_wait}, {0, 429, flood_wait}};
+    // While a file is being sent or downloaded, TDLib gives the code 400.
+    server.failures = {{td_api::sendMessage::ID, 429, flood_wait}, {0, 429, flood_wait}, {0, 400, flood_wait}};
 
     std::string content(5 * 512 * 1024 + 7, 'x');
     for (std::size_t i = 0; i < content.size(); i += 1000) content[i] = static_cast<char>(i / 1000);
@@ -452,10 +442,13 @@ TEST_CASE("Telegram: put, rebuild and get succeed despite the imposed waits") {
         put_file(index, data, meta, folder.path / "source", TgPath::parse("/Café/a.bin"), {folder.path / "staging", 2, random_id()});
     }
     CHECK(server.failures.empty());
-    CHECK(server.channels[-1].messages.size() == 2);
+    CHECK(data.list().get().size() == 2);
 
     rebuild(index_file, meta, data);
     Index index(index_file);
+    server.failures = {{td_api::downloadFile::ID, 400, flood_wait}};
+    CHECK(verify(index, data, true) == 0);
+    server.failures = {{td_api::downloadFile::ID, 400, flood_wait}};
     get_file(index, data, TgPath::parse("/Café/a.bin"), folder.path / "copy");
     CHECK((read_file(folder.path / "copy") == content));
     CHECK(server.downloaded.empty());
