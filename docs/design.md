@@ -202,7 +202,7 @@ Requests are served in this order: read requested by an application, META journa
 | Error | Reaction |
 |---|---|
 | `FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X` | Wait X seconds, without another attempt in between |
-| Contents of a waiting file impossible to read | Show its name, retry it with an increasing delay, and send the others meanwhile |
+| Contents of a waiting file impossible to read | Show its name, retry it with an increasing delay, and send the others meanwhile. It can still be deleted, renamed or saved again |
 | Expired file reference | Reload the message, then retry the read |
 | Network loss | Retry with an increasing delay and a random share |
 | No answer for 10 s, and no progress of the download | Reopen the connections. TDLib alone only notices a connection that died in silence after about 60 s, more than the 30 s a read may take |

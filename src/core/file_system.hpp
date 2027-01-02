@@ -60,7 +60,8 @@ public:
 
     // All the handles of a file see the same contents. One opened for reading only keeps the generation it found, even if the
     // file is replaced or deleted in the meantime.
-    Result<Handle> open(const TgPath& path, OpenMode mode);
+    // Without `contents`, the program will not read them: it may open a file whose copy on this computer has disappeared.
+    Result<Handle> open(const TgPath& path, OpenMode mode, bool contents = true);
     // New file, open for writing. `temporary`: Windows deletes it once closed, so it does not survive an unmount.
     Result<Handle> create(const TgPath& path, bool temporary = false);
     Result<std::int64_t> inode(Handle handle);  // changes when the file replaces another one
