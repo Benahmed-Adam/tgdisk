@@ -210,6 +210,12 @@ void FileSystemCore::start(MetaLog& meta) {
                                            spdlog::info("{} operations received from META", added);
                                            const Lock lock(index_mutex_);
                                            total_.reset();
+                                           // What is open may have been replaced, and its inode given to another file. Handles
+                                           // keep what they opened, and the next openings read the index.
+                                           for (auto next = nodes_.begin(); added > 0 && next != nodes_.end();) {
+                                               const auto [ino, node] = *next++;
+                                               if (node->parts.file.empty()) detach(ino);
+                                           }
                                            check_writer(index_, write_->writer);
                                        },
                                        [this](const std::string& reason) { refuse(reason); }});

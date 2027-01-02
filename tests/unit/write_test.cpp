@@ -847,6 +847,38 @@ TEST_CASE("write: refused when another computer writes, until takeover") {
     CHECK(disk.read("/new.txt") == "new");
 }
 
+TEST_CASE("write: a file left open shows what another computer wrote once it is opened again") {
+    const Folder channels;
+    Machine first(channels);
+    Machine second(channels);
+    first.put("1", "/a.txt");
+    first.put("2", "/last.txt");
+    second.rebuild();
+    second.take_over();
+
+    Disk offline(first, channels, 0ms, 1ull << 30, false);
+    const auto a = offline.open("/a.txt", OpenMode::read), last = offline.open("/last.txt", OpenMode::read);
+    CHECK(offline.read("/a.txt") == "1");
+    {
+        Disk disk(second, channels);
+        disk.save("/a.txt", "changed");
+        disk.settle();
+        REQUIRE_FALSE(disk.core->remove(Disk::path("/last.txt")));
+        disk.save("/new.txt", "in the place of the last one");
+        disk.settle();
+    }
+    offline.core->start(offline.meta);
+    for (int i = 0; i < 500 && offline.core->writable(); ++i) std::this_thread::sleep_for(10ms);
+    REQUIRE(offline.core->stat(Disk::path("/new.txt")));
+    CHECK(offline.read("/a.txt") == "changed");
+    CHECK(offline.read("/new.txt") == "in the place of the last one");
+    CHECK(offline.read(a) == "1");
+    CHECK(offline.read(last) == "2");
+    offline.core->close(a);
+    offline.core->close(last);
+    CHECK(offline.read("/a.txt") == "changed");
+}
+
 TEST_CASE("write: a cut during a rebuild leaves the old index in place, and nothing is lost") {
     const Folder channels;
     Machine machine(channels);
