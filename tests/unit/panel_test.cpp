@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <filesystem>
 
 #include "../../apps/tgdiskw/panel.hpp"
 
@@ -42,6 +43,20 @@ TEST_CASE("the window names its buttons instead of the commands") {
     CHECK(name_buttons("session revoked: run \"tgdisk login\" again\nrun \"tgdisk login\"") ==
           "session revoked: choose \"Log in\"\nchoose \"Log in\"");
     CHECK(name_buttons("damaged index: run \"tgdisk rebuild\"") == "damaged index: run \"tgdisk rebuild\"");  // no button
+}
+
+TEST_CASE("the window shows the last lines of a long text, without cutting a character") {
+    CHECK(last_lines("one\ntwo\n\n", 100) == "one\ntwo");
+    CHECK(last_lines("one\ntwo\nthree\n", 9) == "two\nthree");
+    CHECK(last_lines("one\ntwo\nthree\n", 8) == "three");
+    CHECK(last_lines("\n", 0).empty());
+    const std::string movie = "видео 😀";  // 2, 1 and 4 bytes per character
+    for (std::size_t limit = 0; limit <= movie.size(); ++limit) {
+        const auto text = last_lines(movie, limit);
+        CHECK(text.size() <= limit);
+        CHECK(text.size() + 4 > limit);
+        CHECK_NOTHROW(std::filesystem::path(text).wstring());  // as the window converts it
+    }
 }
 
 TEST_CASE("the recovery code leaves the output that the window may show") {

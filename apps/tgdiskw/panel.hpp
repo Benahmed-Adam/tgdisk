@@ -30,6 +30,9 @@ Status parse_status(const std::string& text);
 // The messages of tgdisk name its commands: names the buttons of the window instead, for the commands that have one.
 std::string name_buttons(std::string text);
 
+// The last lines of a text, in `limit` bytes at most. A longer last line loses its start, but no character is cut.
+std::string last_lines(std::string text, std::size_t limit);
+
 // A command of tgdisk.exe that ended, with everything it printed.
 struct Outcome {
     bool done = false;

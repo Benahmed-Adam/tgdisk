@@ -822,8 +822,7 @@ void finished(const Done& done) {
     update_buttons();
     update_details();
     update_icon();
-    auto text = output.substr(output.size() - std::min<std::size_t>(output.size(), 1500));
-    text.erase(text.find_last_not_of('\n') + 1);
+    auto text = last_lines(std::move(output), 1500);
     if (text.find("no Telegram session") != std::string::npos) text = "You are not logged in to Telegram yet: choose \"Log in\" first.";
     if (text.find("It does not open this disk") != std::string::npos)
         text = done.job.title.starts_with("Creating") ? "A disk with this name already exists, and this passphrase does not open it."
