@@ -44,6 +44,7 @@ struct Telegram {
         std::int64_t id;
         std::string caption;  // empty: service message
         std::string content;
+        bool refused = false;  // stays in the channel, for this client only
     };
     struct Channel {
         std::string title;
@@ -243,6 +244,7 @@ private:
                 for (const auto id : static_cast<td_api::resendMessages&>(function).message_ids_) {
                     const auto message = failed.extract(id);
                     if (message.empty()) return error("Message not found");
+                    std::erase_if(channels.at(message.mapped().chat).messages, [&](const Message& other) { return other.id == id; });
                     messages->messages_.push_back(upload(message.mapped()));
                 }
                 return messages;
@@ -348,6 +350,7 @@ private:
     static td_api::object_ptr<td_api::message> describe(const Message& message) {
         auto result = make_object<td_api::message>();
         result->id_ = message.id;
+        if (message.refused) result->sending_state_ = make_object<td_api::messageSendingStateFailed>();
         if (message.caption.empty()) {
             result->content_ = make_object<td_api::messageSupergroupChatCreate>();
             return result;
@@ -364,7 +367,7 @@ private:
     const std::string& content(std::int32_t file) {
         for (const auto& [id, channel] : channels)
             for (const auto& message : channel.messages)
-                if (message.id == file * server_id) return message.content;
+                if (message.id / server_id == file) return message.content;
         throw std::logic_error("file unknown to the simulator");
     }
 
@@ -382,8 +385,9 @@ private:
         uploads.pop_front();
         const auto old_id = upload.id;
         if (!failures.empty() && failures.front().method == 0) {
-            upload.id = ++last_id;  // the failed message changes its identifier
+            upload.id = ++last_id * server_id + 1;  // the failed message changes its identifier, for a local one
             failed[upload.id] = upload;
+            channels.at(upload.chat).messages.push_back({upload.id, upload.caption, read_file(upload.path), true});
             auto message = make_object<td_api::message>();
             message->id_ = upload.id;
             responses.push_back({1, 0, make_object<td_api::updateMessageSendFailed>(std::move(message), old_id, next_failure())});
@@ -470,8 +474,33 @@ TEST_CASE("Telegram: a final error is reported") {
     CHECK_THROWS_MATCHES(put(), Error, MessageMatches(ContainsSubstring("CHAT_WRITE_FORBIDDEN")));
     server.failures = {{td_api::sendMessage::ID, 401, "Unauthorized"}};
     CHECK_THROWS_MATCHES(put(), Error, MessageMatches(ContainsSubstring("tgdisk login")));
-    CHECK(server.channels[-1].messages.empty());
+    CHECK(data.list().get().empty());
     CHECK_THROWS_AS(data.read(server_id, 0, 1, Priority::interactive).get(), Error);
+}
+
+TEST_CASE("Telegram: what was refused once is not taken for sent, and can be sent again") {
+    const Folder folder;
+    Telegram server;
+    server.channels = {{-1, {"tgdisk DATA"}}, {-2, {"tgdisk META"}}};
+    const auto client = connect(folder);
+    write_file(folder.path / "block", "content");
+
+    TelegramStore data(client, -1);
+    const auto uid = random_id();
+    server.failures = {{0, 400, "MEDIA_INVALID"}};
+    CHECK_THROWS_AS(data.put(uid, folder.path / "block").get(), Error);
+    CHECK_FALSE(data.find(uid, 0).get());
+    const auto id = data.put(uid, folder.path / "block").get();
+    CHECK(data.find(uid, 0).get() == id);
+
+    TelegramMetaLog meta(client, -2);
+    const auto append = [&](int i) { meta.append(std::format("{:012}-{:012}.jsonl", i, i), std::to_string(i)).get(); };
+    append(1);
+    server.failures = {{0, 400, "MEDIA_INVALID"}};
+    CHECK_THROWS_AS(append(2), Error);
+    CHECK(meta.segments(1).get() == std::vector<std::string>{"1"});
+    append(2);
+    CHECK(meta.segments(1000).get() == std::vector<std::string>{"1", "2"});
 }
 
 TEST_CASE("Telegram: list, find and remove go through the whole channel") {

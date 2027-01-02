@@ -334,7 +334,8 @@ struct TelegramClient::Session {
         return {data, data + part->data_.size()};
     }
 
-    // Goes through a channel from the newest message to the oldest, as long as `visit` returns true.
+    // Goes through a channel from the newest message to the oldest, as long as `visit` returns true. TDLib keeps showing the
+    // messages that Telegram refused until it is closed: they were never sent.
     template <class Visit>
     void history(std::int64_t chat, Visit visit) {
         for (std::int64_t from = 0;;) {
@@ -345,7 +346,7 @@ struct TelegramClient::Session {
                 if (!message || (from != 0 && message->id_ >= from)) continue;
                 from = message->id_;
                 advanced = true;
-                if (!visit(*message)) return;
+                if (!message->sending_state_ && !visit(*message)) return;
             }
             if (!advanced) return;
         }
