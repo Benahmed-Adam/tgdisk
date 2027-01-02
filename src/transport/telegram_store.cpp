@@ -176,11 +176,12 @@ struct TelegramClient::Session {
     }
 
     // FLOOD_WAIT: all requests wait for the imposed delay, then the caller tries again. Other errors are final, because
-    // TDLib has already tried again by itself after a cut or an expired file reference.
+    // TDLib has already tried again by itself after a cut or an expired file reference. Only the text counts: for a file being
+    // sent or downloaded, TDLib turns the code 429 into 400.
     void postpone_or_throw(Lock&, const td_api::error& error) {
         constexpr std::string_view prefix = "Too Many Requests: retry after ";
         int seconds = 0;
-        if (error.code_ == 429 && error.message_.starts_with(prefix))
+        if (error.message_.starts_with(prefix))
             std::from_chars(error.message_.data() + prefix.size(), error.message_.data() + error.message_.size(), seconds);
         if (error.code_ == 401) throw WriteRefused("Telegram session revoked or account closed: run \"tgdisk login\" again");
         if (seconds <= 0) throw Error(std::format("Telegram: {} ({})", error.message_, error.code_));
@@ -223,26 +224,18 @@ struct TelegramClient::Session {
 
     // Sends a document and waits for the server to accept it. Returns the final identifier of the message.
     MessageId send(std::int64_t chat, const fs::path& file, const std::string& text) {
-        auto id = call<td_api::message>([&] {
-                      return td_api::make_object<td_api::sendMessage>(
-                          chat, nullptr, nullptr, nullptr, nullptr, document(file, text));
-                  })->id_;
         for (;;) {
+            const auto id = call<td_api::message>([&] {
+                                return td_api::make_object<td_api::sendMessage>(
+                                    chat, nullptr, nullptr, nullptr, nullptr, document(file, text));
+                            })->id_;
             Lock lock(mutex);
             wait(lock, [&] { return sent.contains(id); });
             const auto update = std::move(sent.extract(id).mapped());
             if (update->get_id() == td_api::updateMessageSendSucceeded::ID)
                 return static_cast<const td_api::updateMessageSendSucceeded&>(*update).message_->id_;
-            const auto& failed = static_cast<const td_api::updateMessageSendFailed&>(*update);
-            postpone_or_throw(lock, *failed.error_);
-            lock.unlock();
-            // The failed message has changed its identifier.
-            const auto again = call<td_api::messages>([&] {
-                return td_api::make_object<td_api::resendMessages>(chat, std::vector<std::int64_t>{failed.message_->id_},
-                                                                   nullptr, 0);
-            });
-            if (again->messages_.empty() || !again->messages_.front()) throw Error("Telegram: upload refused");
-            id = again->messages_.front()->id_;
+            // Then as a new message: TDLib refuses to send again one whose file failed, but keeps the parts already sent.
+            postpone_or_throw(lock, *static_cast<const td_api::updateMessageSendFailed&>(*update).error_);
         }
     }
 
