@@ -7,6 +7,7 @@
 #include <format>
 #include <map>
 #include <optional>
+#include <set>
 
 #include "platform/platform.hpp"
 
@@ -34,6 +35,13 @@ void rename_database(const fs::path& from, const fs::path& to) {
         fs::remove(target);
         if (fs::exists(source)) fs::rename(source, target);
     }
+}
+
+// The "tgdisk gc" of another computer erases those META does not know, even if this one counts on them.
+std::set<BlockUid> blocks_present(BlockStore& data) {
+    std::set<BlockUid> uids;
+    for (const auto& block : data.list().get()) uids.insert(block.uid);
+    return uids;
 }
 
 }  // namespace
@@ -77,11 +85,22 @@ void check_writer(Index& index, const Id& writer) {
         throw WriteRefused("another computer was the last to write to this disk: if it has finished, run \"tgdisk takeover\" here");
 }
 
-void take_over(Index& index, MetaLog& meta, const Id& writer) {
+void take_over(Index& index, BlockStore& data, MetaLog& meta, const Id& writer) {
     std::mutex mutex;
     catch_up(index, mutex, meta);
-    if (index.writer().value_or(writer) != writer)
-        index.transaction([&] { record(index, "takeover", {}, "", writer); });
+    if (index.writer().value_or(writer) != writer) {
+        const auto staged = index.staged();
+        const auto present = staged.empty() ? std::set<BlockUid>() : blocks_present(data);
+        index.transaction([&] {
+            record(index, "takeover", {}, "", writer);
+            for (const auto& file : staged)
+                for (auto [i, block] : index.staged_blocks(file.ino)) {
+                    if (present.contains(block.uid)) continue;
+                    block.message_id = 0;  // to be sent again
+                    index.stage_block(file.ino, i, block);
+                }
+        });
+    }
     sync(index, meta);
 }
 
@@ -145,14 +164,15 @@ void add_checkpoint(Index& index, std::mutex& mutex, MetaLog& meta) {
 namespace {
 
 // Brings to the fresh index what only the old one knows: files sent whose publication on META never happened, and files waiting
-// to be sent, in `staging`.
-void keep_unsent(Index& old, Index& fresh, const fs::path& staging) {
+// to be sent, in `staging`. `present`: the blocks of DATA.
+void keep_unsent(Index& old, Index& fresh, const fs::path& staging, const std::set<BlockUid>& present) {
     std::vector<std::string> lost, others;  // operations META does not have, and those this computer did not know
     for (auto& record : old.pending())
         if (!fresh.seq_of(record)) lost.push_back(std::move(record));
     if (!lost.empty())
         for (auto& record : fresh.published())
             if (!old.seq_of(record)) others.push_back(std::move(record));
+    std::map<std::int64_t, std::int64_t> inodes;  // from the old index to the fresh one
     const auto published = fresh.files();
     for (const auto& [ino, file] : old.files()) {
         const auto concerns = [key = std::format(R"("file_id":"{}")", hex(file.file_id))](const std::string& record) {
@@ -162,8 +182,26 @@ void keep_unsent(Index& old, Index& fresh, const fs::path& staging) {
         const auto path = old.path(ino).value();
         const auto mtime_ns = old.stat(ino).value().mtime_ns;
         const auto older = std::ranges::find_if(published, [&](const auto& other) { return other.second.file_id == file.file_id; });
+        const bool elsewhere = std::ranges::any_of(others, concerns);
+        if (std::ranges::any_of(old.staged(ino), &StagedFile::complete)) {
+            // Its contents are still here: they are sent again, except the blocks that take_over() finds on DATA. These bear the
+            // identifier of the file, which must stay the same: that of an older version, or its own if no other computer saw it.
+            const bool next_generation = older != published.end() && !elsewhere;
+            const bool same_id = next_generation || file.gen == 1;
+            fresh.transaction([&] {
+                inodes[ino] = next_generation ? older->first
+                                              : fresh.add_unsent(fresh.free_path(path, elsewhere),
+                                                                 same_id ? file.file_id : random_id(), mtime_ns);
+                for (std::uint32_t i = 0; same_id && i < file.blocks.size(); ++i) fresh.stage_block(inodes[ino], i, file.blocks[i]);
+            });
+            continue;
+        }
+        if (!std::ranges::all_of(file.blocks, [&](const BlockRef& block) { return present.contains(block.uid); })) {
+            spdlog::error("{}: its last version is lost, another computer erased it before it was published", path.str());
+            continue;
+        }
         TgPath kept;
-        if (std::ranges::none_of(others, concerns)) {
+        if (!elsewhere) {
             kept = older != published.end() ? fresh.path(older->first).value() : fresh.free_path(path, false);
             commit_file(fresh, kept, file, mtime_ns, old.writer().value());
         } else {
@@ -182,10 +220,11 @@ void keep_unsent(Index& old, Index& fresh, const fs::path& staging) {
     }
     for (const auto& record : lost) spdlog::warn("operation never published, to be done again: {}", record);
 
-    std::map<std::int64_t, std::int64_t> inodes;  // from the old index to the fresh one
     const auto files = fresh.files();
     fresh.transaction([&] {
         for (auto staged : old.staged()) {
+            if (staged.seq != 0 && !inodes.contains(staged.ino)) continue;  // META knows this version
+            staged.seq = 0;
             const auto path = old.path(staged.ino).value();
             if (!inodes.contains(staged.ino)) {
                 const auto base = old.file(staged.ino);
@@ -271,7 +310,8 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     auto missing = index->block_uids();
     spdlog::info("{} operations replayed", index->head().seq);
     const auto staging = index_file.parent_path() / "staging";
-    if (old && !knows_nothing(*old)) keep_unsent(*old, *index, staging);
+    const auto present = blocks_present(data);
+    if (old && !knows_nothing(*old)) keep_unsent(*old, *index, staging, present);
     else set_aside(staging);
     index.reset();
     old.reset();
@@ -279,7 +319,7 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     rename_database(fresh, index_file);
 
     std::size_t orphans = 0;
-    for (const auto& block : data.list().get()) orphans += 1 - missing.erase(block.uid);
+    for (const auto& uid : present) orphans += 1 - missing.erase(uid);
     for (const auto& uid : missing) spdlog::error("block {} missing from DATA: its file is incomplete", hex(uid));
     if (orphans > 0) spdlog::warn("{} blocks of DATA belong to no file", orphans);
 }

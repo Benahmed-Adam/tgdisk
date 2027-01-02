@@ -47,7 +47,7 @@ struct Machine {
 
     void take_over() {
         Index index(index_file);
-        tgdisk::take_over(index, meta, writer);
+        tgdisk::take_over(index, data, meta, writer);
     }
 
     void rebuild() { tgdisk::rebuild(index_file, meta, data); }

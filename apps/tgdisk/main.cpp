@@ -531,7 +531,7 @@ int main(int argc, char** argv) {
             const auto count = restore(index, *stores.meta, wanted, writer, target.size);
             std::cout << std::format("{} file{} restored.\n", count, count == 1 ? "" : "s");
         } else if (*takeover) {
-            take_over(index, *stores.meta, writer);
+            take_over(index, *stores.data, *stores.meta, writer);
             std::cout << std::format("This computer can now write to \"{}\". Do not use the other one before unmounting here.\n",
                                      target.name);
         } else if (*put) {

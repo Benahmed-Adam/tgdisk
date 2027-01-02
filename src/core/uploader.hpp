@@ -75,7 +75,8 @@ private:
     const WriteOptions options_;
     const Events events_;
     // Only used by the thread.
-    std::optional<Clock::time_point> flush_at_;
+    // At first, what waits is published before anything is sent: it may be a takeover.
+    std::optional<Clock::time_point> flush_at_ = Clock::now();
     std::optional<std::size_t> since_checkpoint_;  // segments, unknown until the first count
     struct Postponed {
         int failures = 0;
