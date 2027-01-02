@@ -212,6 +212,7 @@ Requests are served in this order: read requested by an application, META journa
 | Revoked session or closed account | Stop uploads, keep the staging, mount read-only |
 
 - The index stores the `message_id`, because TDLib's local file identifiers are not stable from one session to the next.
+- TDLib downloads one range of a file at a time, and starts each one slowly, which costs about 0.3 s. A read that follows the running one therefore extends it instead of starting another. A more urgent read elsewhere in the file shortens it, down to what is already on its way: abandoned data makes TDLib drop its connection.
 - TDLib keeps its own copies of the files it downloads. They are deleted once cached, otherwise the computer would fill up twice.
 - The client must use its own `api_id`, which each user creates. Its title cannot contain "Telegram" without "Unofficial" in front (API terms).
 

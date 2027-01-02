@@ -8,8 +8,10 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -62,6 +64,10 @@ struct TelegramClient::Session {
     using Clock = std::chrono::steady_clock;
     using Lock = std::unique_lock<std::mutex>;
 
+    static constexpr auto to_the_end = std::numeric_limits<std::int64_t>::max();
+    // What TDLib requests ahead is 2 MiB, or 16 MiB for a Premium account. Its parts do not always arrive in order.
+    static constexpr std::int64_t on_the_way = 4 << 20, premium_on_the_way = 18 << 20;
+
     explicit Session(fs::path cache_folder) : cache(std::move(cache_folder)) {
         td::ClientManager::execute(td_api::make_object<td_api::setLogStream>(td_api::make_object<td_api::logStreamEmpty>()));
         td::ClientManager::execute(td_api::make_object<td_api::setLogVerbosityLevel>(2));
@@ -99,6 +105,10 @@ struct TelegramClient::Session {
             } else if (const auto answer = answers.find(response.request_id); answer != answers.end()) {
                 answer->second = std::move(response.object);
                 changed.notify_all();
+            } else if (const auto transfer = std::ranges::find(transfers, response.request_id,
+                                                               [](const auto& entry) { return entry.second.request; });
+                       transfer != transfers.end()) {
+                end_download(transfer->second, *response.object);
             }
         }
         changed.notify_all();
@@ -123,8 +133,20 @@ struct TelegramClient::Session {
                 break;
             }
             case td_api::updateFile::ID: {
-                const auto transfer = transfers.find(static_cast<td_api::updateFile&>(*update).file_->id_);
-                if (transfer != transfers.end()) transfer->second.progress = Clock::now();
+                const auto& file = *static_cast<td_api::updateFile&>(*update).file_;
+                const auto found = transfers.find(file.id_);
+                if (found == transfers.end()) break;
+                auto& transfer = found->second;
+                transfer.progress = Clock::now();
+                if (transfer.request == 0 || file.local_->download_offset_ != transfer.begin) break;
+                transfer.ready = transfer.begin + file.local_->downloaded_prefix_size_;
+                free_ready(transfer);
+                break;
+            }
+            case td_api::updateOption::ID: {
+                const auto& option = static_cast<td_api::updateOption&>(*update);
+                if (option.name_ == "is_premium" && option.value_->get_id() == td_api::optionValueBoolean::ID)
+                    premium = static_cast<const td_api::optionValueBoolean&>(*option.value_).value_;
                 break;
             }
             case td_api::updateConnectionState::ID:
@@ -155,23 +177,26 @@ struct TelegramClient::Session {
 
     // A connection can die in silence. TDLib only finds out at its next ping, more than 60 s later, whereas Windows gives up
     // on a read after 30 s: a request that stops advancing reopens the connections. TDLib then sends again what had no answer.
-    // `file`: the one being downloaded, whose progress counts.
-    td_api::object_ptr<td_api::Object> answer(Lock& lock, std::uint64_t request, std::int32_t file = 0) {
+    // `progress`: when it last advanced.
+    void wait_or_reopen(Lock& lock, auto ready, const Clock::time_point& progress) {
         constexpr std::chrono::seconds patience(10);
-        auto& slot = answers.at(request);
-        const auto answered = [&] { return closed || slot != nullptr; };
-        for (const auto asked = Clock::now(); !answered();) {
-            const auto progress = file == 0 ? asked : std::max(asked, transfers.at(file).progress);
-            const auto limit = std::max(progress, reopened_at + patience) + patience;
+        const auto over = [&] { return closed || ready(); };
+        for (const auto asked = Clock::now(); !over();) {
+            const auto limit = std::max({asked, progress, reopened_at + patience}) + patience;
             if (Clock::now() < limit) {
-                changed.wait_until(lock, limit, answered);
+                changed.wait_until(lock, limit, over);
                 continue;
             }
             spdlog::warn("no answer from Telegram for {} s: reopening the connections", patience.count());
             reopened_at = Clock::now();
             manager.send(client, ++last_request, td_api::make_object<td_api::setNetworkType>(nullptr));
         }
-        wait(lock, [&] { return slot != nullptr; });
+        wait(lock, ready);
+    }
+
+    td_api::object_ptr<td_api::Object> answer(Lock& lock, std::uint64_t request) {
+        auto& slot = answers.at(request);
+        wait_or_reopen(lock, [&] { return slot != nullptr; }, Clock::time_point());
         return std::move(answers.extract(request).mapped());
     }
 
@@ -240,16 +265,69 @@ struct TelegramClient::Session {
         }
     }
 
-    // A file TDLib is reading. It only follows one range of it at a time: asking for another one abandons the first, and
-    // TDLib drops its connection when it receives too much abandoned data. The other reads of that connection then wait
-    // for more than 60 s. A read that has started therefore always runs to its end.
+    struct Read {
+        std::int32_t rank;
+        std::uint64_t arrival;
+        std::int64_t begin, end;
+        bool running = false;
+        bool done = false;
+        td_api::object_ptr<td_api::error> error = nullptr;
+    };
+    struct Before {
+        bool operator()(const Read* a, const Read* b) const {
+            return std::pair(-a->rank, a->arrival) < std::pair(-b->rank, b->arrival);
+        }
+    };
+
+    // A file TDLib is reading. It only follows one range of it at a time: asking for a range that starts elsewhere abandons the
+    // first, and TDLib drops its connection when it receives too much abandoned data. The other reads of that connection then
+    // wait for more than 60 s. But the end of the range can move, and it has to: TDLib starts each download slowly, which costs
+    // 0.3 s. A read that follows the running one therefore extends it, and a more urgent one brings its end closer.
     struct Transfer {
         int users = 0;
-        bool busy = false;
-        std::multiset<std::int32_t> waiting;  // priorities of the reads waiting for their turn
         bool deleting = false;
+        std::set<Read*, Before> waiting;  // for their turn
+        std::deque<Read*> running;        // those the current range serves, which follow one another
+        std::uint64_t request = 0;        // the last one about this range, 0 if nothing is running
+        std::int32_t rank = 0;
+        std::int64_t begin = 0, end = 0, ready = 0;
         Clock::time_point progress{};  // last time TDLib said it received some of it
     };
+
+    // The last read waits for the answer of TDLib instead: the file is never deleted during a download.
+    void free_ready(Transfer& transfer) {
+        for (auto& running = transfer.running; running.size() > 1 && running.front()->end <= transfer.ready; running.pop_front()) {
+            running.front()->done = true;
+            running.front()->running = false;
+            changed.notify_all();
+        }
+    }
+
+    // The reads left out by an end brought closer wait for another turn.
+    void end_download(Transfer& transfer, const td_api::Object& answer) {
+        transfer.request = 0;
+        for (auto* read : transfer.running) {
+            read->running = false;
+            if (answer.get_id() == td_api::error::ID) {
+                const auto& error = static_cast<const td_api::error&>(answer);
+                read->error = td_api::make_object<td_api::error>(error.code_, error.message_);
+            } else {
+                read->done = read->end <= transfer.end;
+            }
+        }
+        transfer.running.clear();
+        changed.notify_all();
+    }
+
+    // Starts the range of `transfer`, or moves its end: TDLib then answers the former request with an error nobody waits for.
+    void request_range(Lock&, std::int32_t file, Transfer& transfer, std::int64_t end) {
+        if (closing || closed) throw Error("connection to Telegram closed");
+        const auto size = end == to_the_end ? 0 : end - transfer.begin;
+        transfer.request = ++last_request;  // its answer goes to end_download()
+        transfer.end = end;
+        manager.send(client, last_request,
+                     td_api::make_object<td_api::downloadFile>(file, transfer.rank, transfer.begin, size, true));
+    }
 
     // The last reader of a file deletes the copy TDLib keeps of everything it downloads.
     class Lease {
@@ -285,21 +363,35 @@ struct TelegramClient::Session {
 
     // On a given file, reads follow one another, highest priority first.
     void fetch(std::int32_t file, std::int64_t offset, std::int64_t size, Priority priority) {
-        const auto rank = static_cast<std::int32_t>(priority);
         Lock lock(mutex);
         auto& transfer = transfers.at(file);
-        for (bool done = false; !done;) {
+        Read read{static_cast<std::int32_t>(priority), ++arrivals, offset, size == 0 ? to_the_end : offset + size};
+        while (!read.done) {
             pause(lock);
-            const auto place = transfer.waiting.insert(rank);
-            changed.wait(lock, [&] { return closed || (!transfer.busy && rank == *transfer.waiting.rbegin()); });
-            transfer.waiting.erase(place);
-            const auto request = post(lock, td_api::make_object<td_api::downloadFile>(file, rank, offset, size, true));
-            transfer.busy = true;
-            const auto result = answer(lock, request, file);
-            transfer.busy = false;
-            changed.notify_all();
-            done = result->get_id() != td_api::error::ID;
-            if (!done) postpone_or_throw(lock, static_cast<const td_api::error&>(*result));
+            bool extends = false;
+            transfer.waiting.insert(&read);
+            changed.wait(lock, [&] {
+                if (closing || closed) return true;
+                if (*transfer.waiting.begin() != &read) return false;
+                if (transfer.request == 0) return true;
+                extends = read.rank == transfer.rank && read.begin == transfer.end;
+                // What is already on its way must not be abandoned.
+                const auto closer = transfer.ready + (premium ? premium_on_the_way : on_the_way);
+                if (read.rank > transfer.rank && closer < transfer.end) request_range(lock, file, transfer, closer);
+                return extends;
+            });
+            transfer.waiting.erase(&read);
+            if (!extends) {
+                transfer.rank = read.rank;
+                transfer.begin = transfer.ready = read.begin;
+            }
+            request_range(lock, file, transfer, read.end);
+            read.running = true;
+            transfer.running.push_back(&read);
+            free_ready(transfer);
+            changed.notify_all();  // the next one may extend it in turn
+            wait_or_reopen(lock, [&] { return !read.running; }, transfer.progress);
+            if (const auto error = std::move(read.error)) postpone_or_throw(lock, *error);
         }
     }
 
@@ -438,6 +530,8 @@ struct TelegramClient::Session {
     std::mutex mutex;  // guards everything below
     std::condition_variable changed;
     std::uint64_t last_request = 0;
+    std::uint64_t arrivals = 0;  // reads requested so far
+    bool premium = false;
     bool closing = false;
     bool closed = false;
     bool ready = false;   // connect() has finished
