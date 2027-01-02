@@ -393,6 +393,35 @@ TEST_CASE("write: folders, renames, replacements and deletions survive a rebuild
     CHECK(machine.get("/old/doc.txt") == "version 3");
 }
 
+TEST_CASE("write: the space used stays right after any change") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put(std::string(700, 'x'), "/sent.txt");
+    const auto quiet = GENERATE(0ms, 1h);  // sent at once, or never
+    Disk disk(machine, channels, quiet);
+    auto& core = *disk.core;
+    std::mt19937 random(1);
+    const std::vector<std::string> names{"/a", "/b", "/folder/c", "/folder/d", "/sent.txt"};
+    REQUIRE_FALSE(core.make_folder(Disk::path("/folder")));
+    std::vector<Handle> open;
+    for (int i = 0; i < 400; ++i) {
+        const auto &name = names[random() % names.size()], &other = names[random() % names.size()];
+        const auto what = random() % 10;
+        if (what < 3) disk.save(name, std::string(random() % 1000, 's'));
+        else if (what < 5) core.rename(Disk::path(name), Disk::path(other), what == 3);
+        else if (what < 6) core.remove(Disk::path(name));
+        else if (what < 7) core.rename(Disk::path("/folder"), Disk::path("/FOLDER"), false);
+        else if (const auto handle = core.open(Disk::path(name), OpenMode::write)) open.push_back(*handle);
+        for (const auto handle : open) disk.write(handle, std::nullopt, std::string(random() % 100, 'w'));
+        if (open.size() < 3) continue;
+        for (const auto handle : open) core.close(handle);
+        open.clear();
+        INFO("change " << i);
+        REQUIRE(*core.stored() == Index(machine.index_file).total_size());
+    }
+    for (const auto handle : open) core.close(handle);
+}
+
 TEST_CASE("write: an upload gives way to what happens to its file") {
     const Folder channels;
     Machine machine(channels);

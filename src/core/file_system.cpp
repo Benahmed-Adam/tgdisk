@@ -196,9 +196,10 @@ void FileSystemCore::start(MetaLog& meta) {
                                        [this](const std::string& reason) { refuse(reason); }});
 }
 
-// The index has changed: the free space and the work of the uploader too.
-void FileSystemCore::changed() {
-    total_.reset();
+// The index has changed: the work of the uploader too, and the free space if the files concerned went from `before` bytes to
+// `after`.
+void FileSystemCore::changed(std::uint64_t before, std::uint64_t after) {
+    if (total_) *total_ += after - before;
     if (uploader_) uploader_->wake();
 }
 
@@ -627,7 +628,7 @@ void FileSystemCore::finish(Node& node) {
             done.mtime_ns = node.mtime_ns;
             done.ready_ns = ready;
             index_.transaction([&] { index_.complete_staged(done); });
-            changed();
+            changed(node.replaced, node.size);
         }
         node.writing = false;
     } catch (const std::exception& error) {
@@ -706,7 +707,7 @@ Status FileSystemCore::rename(const TgPath& from, const TgPath& to, bool replace
                 nodes_[target->ino] = std::move(node->second);
                 nodes_.erase(node);
             }
-            changed();
+            changed(source->size + (target ? target->size : 0), index_.stat(to)->size);
         }
         for (const auto& file : dropped) {
             std::error_code ignored;
@@ -749,7 +750,7 @@ Status FileSystemCore::remove(const TgPath& path) {
                 else record(index_, "delete", path, "", write_->writer);
             });
             detach(entry.ino);
-            changed();
+            changed(entry.size, 0);
         }
         for (const auto& file : dropped) {
             std::error_code ignored;

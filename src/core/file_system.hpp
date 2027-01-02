@@ -124,7 +124,7 @@ private:
     Entry current(Entry entry);
     Status check_parent(const TgPath& path);
     Status check_removal(const TgPath& path);
-    void changed();
+    void changed(std::uint64_t before = 0, std::uint64_t after = 0);
 
     Index& index_;
     const std::optional<WriteOptions> write_;
@@ -134,7 +134,7 @@ private:
     // Guards the index and what follows. Taken after the mutex of a node, never before; never held with the cache's.
     std::mutex index_mutex_;
     std::map<std::int64_t, std::shared_ptr<Node>> nodes_;  // open files, by inode
-    std::optional<std::uint64_t> total_;                   // Index::total_size(), until the index changes
+    std::optional<std::uint64_t> total_;                   // Index::total_size(), slow with many files: read once, then adjusted
     std::string refusal_;                                  // why the disk became read-only
 
     const std::uint32_t prefetch_frames_;
