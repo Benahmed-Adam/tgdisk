@@ -96,10 +96,7 @@ TEST_CASE("disk: folders, names and properties") {
     CHECK(total.QuadPart == disk.size);
     CHECK(total.QuadPart - available.QuadPart < 1 << 20);  // 17 bytes stored, rounded up
     disk.mount->resize(5ull << 30);
-    for (int i = 0; i < 50 && total.QuadPart != 5ull << 30; ++i) {  // Windows keeps the old size for a second
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        REQUIRE(GetDiskFreeSpaceExW(root.c_str(), &available, &total, nullptr));
-    }
+    REQUIRE(GetDiskFreeSpaceExW(root.c_str(), &available, &total, nullptr));
     CHECK(total.QuadPart == 5ull << 30);
 }
 
@@ -342,4 +339,23 @@ TEST_CASE("disk: several programs write at once") {
         CHECK(Index(machine.index_file).list(TgPath::parse('/' + std::to_string(i))).size() == 4);
         CHECK((machine.get('/' + std::to_string(i) + "/last.bin") == contents[i]));
     }
+}
+
+TEST_CASE("disk: Windows never keeps an old size") {
+    const Folder channels;
+    Machine machine(channels);
+    Disk disk(machine, channels, writing(machine));
+    write_file(disk.path("a.txt"), "one");
+    const auto file = CreateFileW(native(disk.path("a.txt")).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  nullptr, OPEN_EXISTING, 0, nullptr);
+    LARGE_INTEGER size{};
+    CHECK((GetFileSizeEx(file, &size) && size.QuadPart == 3));
+    // A change Windows has not seen, as when it comes before the end of an opening. With the old size, a program that adds to
+    // the file would write over its end.
+    const auto handle = disk.core.open(TgPath::parse("/a.txt"), OpenMode::write);
+    REQUIRE(handle);
+    CHECK(disk.core.write(*handle, std::nullopt, std::as_bytes(std::span("two", 3))));
+    CHECK((GetFileSizeEx(file, &size) && size.QuadPart == 6));
+    disk.core.close(*handle);
+    CloseHandle(file);
 }

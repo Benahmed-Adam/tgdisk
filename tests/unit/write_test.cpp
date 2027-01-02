@@ -14,6 +14,8 @@
 
 #include <windows.h>
 
+#include <winioctl.h>
+
 using namespace std::chrono_literals;
 using Catch::Matchers::ContainsSubstring;
 
@@ -390,6 +392,40 @@ TEST_CASE("write: an upload gives way to what happens to its file") {
     machine.rebuild();
     CHECK(machine.tree() == (what == 0 ? "/a.txt 6\n" : what == 1 ? "" : "/b.txt 5\n"));
     if (what != 1) CHECK(machine.get(what == 0 ? "/a.txt" : "/b.txt") == expected);
+}
+
+TEST_CASE("write: a file opened again while another program closes it stays the same for everyone") {
+    const Folder channels;
+    Machine machine(channels);
+    Disk disk(machine, channels, 1h);
+    disk.save("/a.txt", "first");
+    const auto first = fs::directory_iterator(machine.folder.path / "staging")->path();
+    const auto reader = disk.open("/a.txt", OpenMode::read);
+    const auto writer = disk.open("/a.txt");
+    REQUIRE(disk.write(writer, 0, "second"));
+
+    // Windows makes whoever deletes the first version wait for the end of this lock: the closing stops halfway.
+    std::future<void> closing;
+    OVERLAPPED waiting{};
+    DWORD unused = 0;
+    std::unique_ptr<void, decltype(&CloseHandle)> lock(
+        CreateFileW(first.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                    OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr),
+        CloseHandle);
+    REQUIRE((!DeviceIoControl(lock.get(), FSCTL_REQUEST_BATCH_OPLOCK, nullptr, 0, nullptr, 0, nullptr, &waiting) &&
+             GetLastError() == ERROR_IO_PENDING));
+    closing = std::async(std::launch::async, [&] { disk.core->close(writer); });
+    REQUIRE(GetOverlappedResultEx(lock.get(), &waiting, &unused, 5'000, FALSE));
+
+    // In the meantime, the last program that had the file leaves it, and another one opens it.
+    disk.core->close(reader);
+    const auto next = disk.open("/a.txt");
+    lock.reset();
+    closing.get();
+    REQUIRE(disk.write(next, std::nullopt, " third"));
+    CHECK(disk.core->stat(Disk::path("/a.txt"))->size == 12);
+    CHECK(disk.read("/a.txt") == "second third");
+    disk.core->close(next);
 }
 
 TEST_CASE("write: cuts are tried again, without sending a block twice") {

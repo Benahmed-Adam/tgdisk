@@ -90,7 +90,8 @@ public:
         params.SectorSize = allocation_unit;
         params.SectorsPerAllocationUnit = 1;
         params.MaxComponentLength = 255;
-        params.FileInfoTimeout = 1000;
+        // Windows must not keep the size of a file: with an old one, a program that adds to the file writes over its end.
+        params.FileInfoTimeout = 0;
         params.CasePreservedNames = 1;
         params.UnicodeOnDisk = 1;
         params.PostCleanupWhenModifiedOnly = 1;
