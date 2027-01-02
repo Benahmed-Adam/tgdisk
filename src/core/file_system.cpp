@@ -89,7 +89,12 @@ FileSystemCore::FileSystemCore(Index& index, BlockStore& data, CacheOptions cach
       prefetch_frames_(prefetch_frames),
       cache_(data, std::move(cache), [this](const BlockUid& uid, View hashes) {
           const std::lock_guard lock(index_mutex_);
-          index_.set_frame_hashes(uid, hashes);
+          try {
+              index_.set_frame_hashes(uid, hashes);
+          } catch (const Error& error) {
+              // They will only be downloaded again at the next opening.
+              spdlog::warn("hashes of a block not kept: {}", error.what());
+          }
       }),
       data_(data) {
     if (!write_) return;

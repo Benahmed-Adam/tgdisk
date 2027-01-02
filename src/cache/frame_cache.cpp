@@ -92,7 +92,8 @@ bool FrameCache::contains(const Key& key) {
     return Statement(db_.get(), "SELECT 1 FROM frames WHERE uid = ? AND frame = ?", key.uid, std::int64_t{key.index}).step();
 }
 
-// Frame kept on the drive, or nullptr. Its hash is checked again: a crash may have truncated it.
+// Frame kept on the drive, or nullptr. Its hash is checked again: a crash may have truncated it. What cannot be recorded, on a
+// full drive for example, is not a read error.
 FrameCache::Frame FrameCache::load(const Key& key, const CachedBlock& block) {
     if (block.ref.frame_hashes.empty()) return nullptr;
     Statement row(db_.get(), "SELECT size FROM frames WHERE uid = ? AND frame = ?", key.uid, std::int64_t{key.index});
@@ -103,13 +104,21 @@ FrameCache::Frame FrameCache::load(const Key& key, const CachedBlock& block) {
         std::ifstream in(file(key), std::ios::binary);
         in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
         if (in && frames_valid(bytes, View(block.ref.frame_hashes).subspan(key.index * hash_size))) {
-            Statement(db_.get(), "UPDATE frames SET used = ? WHERE uid = ? AND frame = ?", ++clock_, key.uid,
-                      std::int64_t{key.index})
-                .step();
+            try {
+                Statement(db_.get(), "UPDATE frames SET used = ? WHERE uid = ? AND frame = ?", ++clock_, key.uid,
+                          std::int64_t{key.index})
+                    .step();
+            } catch (const Error& error) {
+                spdlog::debug("use of a frame not recorded: {}", error.what());
+            }
             return std::make_shared<const Bytes>(std::move(bytes));
         }
     }
-    drop(key, size);
+    try {
+        drop(key, size);
+    } catch (const Error& error) {
+        spdlog::warn("damaged frame still in the cache: {}", error.what());
+    }
     return nullptr;
 }
 
