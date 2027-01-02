@@ -223,11 +223,13 @@ TgPath Index::free_path(TgPath wanted, bool always) {
         folder = {};
     }
     const auto name = wanted.names.back();
-    const auto dot = std::min(name.rfind('.') == 0 ? name.size() : name.rfind('.'), name.size());
+    auto dot = std::min(name.rfind('.') == 0 ? name.size() : name.rfind('.'), name.size());
+    if (name.size() - dot > 100) dot = name.size();  // not an extension, and it would leave no room for the rest
     for (int i = always ? 1 : 0;; ++i) {
         auto path = folder;
         const auto mark = i == 0 ? "" : i == 1 ? " (recovered)" : std::format(" (recovered {})", i);
-        path.names.push_back(name.substr(0, dot) + mark + name.substr(dot));
+        const auto room = longest_name - mark.size() - (name.size() - dot);
+        path.names.push_back((i == 0 ? name.substr(0, dot) : shorten(name.substr(0, dot), room)) + mark + name.substr(dot));
         if (!exists(path)) return path;
     }
 }

@@ -55,7 +55,7 @@ void check_name(std::string_view name) {
     const auto forbidden = [](char16_t c) {
         return c < 0x20 || std::u16string_view(u"<>:\"/\\|?*").find(c) != std::u16string_view::npos;
     };
-    if (text.size() > 255 || text.back() == u'.' || text.back() == u' ' || std::ranges::any_of(text, forbidden) ||
+    if (text.size() > longest_name || text.back() == u'.' || text.back() == u' ' || std::ranges::any_of(text, forbidden) ||
         std::regex_match(name.begin(), name.end(), device))
         throw Error(std::format("\"{}\": name refused, Windows could not open it", name));
 }
@@ -79,6 +79,12 @@ std::string TgPath::str() const {
     std::string out;
     for (const auto& name : names) out += '/' + name;
     return out.empty() ? "/" : out;
+}
+
+std::string shorten(std::string_view name, std::size_t units) {
+    auto text = to_utf16(name);
+    if (text.size() > units) text.resize(units > 0 && U16_IS_LEAD(text[units - 1]) ? units - 1 : units);
+    return to_utf8(text);
 }
 
 std::string name_key(std::string_view name) {
