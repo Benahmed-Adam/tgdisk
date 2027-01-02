@@ -144,7 +144,7 @@ void FrameCache::store(const Fetch& fetch) {
         if (contains(fetch.key)) return;  // kept before a rebuild, which made its hash unknown
         storing_ = make_room(bytes.size());
         if (!storing_) return;
-        write_file(file(fetch.key), {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        write_file(file(fetch.key), {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, false);
         Statement(db_.get(), "INSERT INTO frames (uid, frame, size, small, used) VALUES (?, ?, ?, ?, ?)", fetch.key.uid,
                   std::int64_t{fetch.key.index}, static_cast<std::int64_t>(bytes.size()),
                   std::int64_t{fetch.block->small}, ++clock_)

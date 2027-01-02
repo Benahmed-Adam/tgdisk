@@ -255,13 +255,15 @@ std::string read_file(const fs::path& file) {
     return content;
 }
 
-void write_file(const fs::path& file, std::string_view content) {
+void write_file(const fs::path& file, std::string_view content, bool durable) {
     auto temporary = file;
     temporary += ".tmp";
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
     out.close();
     if (!out) throw Error(std::format("cannot write {}", utf8(temporary)));
+    // Windows may otherwise rename the file before its contents reach the drive.
+    if (durable) LocalFile(temporary, false).flush();
     fs::rename(temporary, file);
 }
 
