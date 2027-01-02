@@ -311,6 +311,35 @@ TEST_CASE("disk: a damaged cache is repaired") {
     check(0);
 }
 
+TEST_CASE("disk: files stay readable when the index and the cache cannot be written") {
+    const Folder channels;
+    Machine machine(channels);
+    const auto content = random_content(2 * frame);
+    machine.put(content, "/a.bin");
+    machine.rebuild();  // the index no longer knows the hashes
+    Disk disk(machine, channels);
+    const auto forbid = [](const fs::path& database, const char* change) {
+        execute(open_database(database).get(),
+                std::format("CREATE TRIGGER full BEFORE {} BEGIN SELECT RAISE(ABORT, 'the drive is full'); END", change).c_str());
+    };
+    forbid(machine.index_file, "UPDATE ON blocks");
+    const auto handle = disk.open("/a.bin");
+    REQUIRE((disk.read(handle, 0, content.size()) == content));
+
+    const auto folder = machine.folder.path / "frames";
+    SECTION("frames of the cache") {
+        forbid(folder / "cache.db", "UPDATE ON frames");
+        disk.network.set(disk.network.offline, true);
+        CHECK((disk.read(handle, 0, content.size()) == content));
+    }
+    SECTION("damaged frame, to be downloaded again") {
+        forbid(folder / "cache.db", "DELETE ON frames");
+        for (const auto& entry : fs::directory_iterator(folder))
+            if (utf8(entry.path().filename()).ends_with("-0.bin")) flip_byte(entry.path(), 100);
+        CHECK((disk.read(handle, 0, content.size()) == content));
+    }
+}
+
 TEST_CASE("disk: a full cache loses the least recent frames, and small files last") {
     const Folder channels;
     Machine machine(channels);
