@@ -314,6 +314,34 @@ TEST_CASE("disk: files are copied, replaced, renamed and deleted with the Window
     CHECK((machine.get("/mapped.bin") == std::string(100'000, 'm')));
 }
 
+TEST_CASE("disk: a folder renamed while a program has it open is still the one listed") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("x", "/folder/inside.txt");
+    Disk disk(machine, channels, writing(machine));
+    disk.core.start(disk.meta);
+    const auto folder = CreateFileW(native(disk.path("folder")).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    REQUIRE(folder != INVALID_HANDLE_VALUE);
+    const auto list = [&] {
+        std::string out;
+        alignas(FILE_ID_BOTH_DIR_INFO) std::byte space[4096]{};
+        if (!GetFileInformationByHandleEx(folder, FileIdBothDirectoryRestartInfo, space, sizeof(space))) return out;
+        for (const auto* at = space;;) {
+            const auto& line = *reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(at);
+            out += utf8(std::wstring(line.FileName, line.FileNameLength / sizeof(wchar_t))) + ' ';
+            if (line.NextEntryOffset == 0) return out;
+            at += line.NextEntryOffset;
+        }
+    };
+    CHECK(list() == ". .. inside.txt ");
+    fs::rename(disk.path("folder"), disk.path("renamed"));
+    CHECK(list() == ". .. inside.txt ");
+    fs::create_directory(disk.path("folder"));  // another one takes its name
+    CHECK(list() == ". .. inside.txt ");
+    CloseHandle(folder);
+}
+
 TEST_CASE("disk: a file still open at unmount is kept, unless Windows was to delete it") {
     const Folder channels;
     Machine machine(channels);
