@@ -100,5 +100,7 @@ std::string read_file(const std::filesystem::path& file);
 // Goes through a renamed temporary file: a crash never leaves a truncated file, and a power cut neither if `durable`, which is
 // slower.
 void write_file(const std::filesystem::path& file, std::string_view content, bool durable = true);
+// Returns false if the new name is taken, whereas std::filesystem::rename replaces that file.
+bool rename_if_free(const std::filesystem::path& from, const std::filesystem::path& to);
 
 }  // namespace tgdisk
