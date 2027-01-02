@@ -257,6 +257,25 @@ tgdisk_typing(0 "${recovery}\n" login)
 expect("Secret: 7 bytes used of 1.0 GB, encrypted")
 tgdisk(0 ${store} verify --disk Secret --deep)
 
+# Guided setup: answers in capitals are understood. The input ends before the disks are mounted.
+file(WRITE "${WORK}/answer" "Y\nPlain\n1GB\n\nN\nYes\nPlain2\n1GB\n\nNo\n")
+execute_process(COMMAND "${TGDISK}" --config "${WORK}/config.toml" ${store} setup INPUT_FILE "${WORK}/answer"
+                RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE output ENCODING UTF-8)
+if(code EQUAL 0)
+  tgdisk(0 ${store} unmount)
+  message(FATAL_ERROR "\"Y\" or \"Yes\" was taken for a no")
+endif()
+expect("input interrupted")
+tgdisk(0 disks)
+expect("Plain: 0 bytes used")
+expect("Plain2: 0 bytes used")
+if(output MATCHES "Plain[^\n]*encrypted")
+  message(FATAL_ERROR "a disk was encrypted without being asked to:\n${output}")
+endif()
+foreach(name Plain Plain2)
+  tgdisk_typing(0 "delete\n" delete ${name})
+endforeach()
+
 # A disk without encryption is never turned into an encrypted one.
 file(REMOVE_RECURSE "${WORK}/dåta")
 file(WRITE "${WORK}/config.toml" "data_dir = \"${WORK}/dåta\"\ncache_dir = \"${WORK}/cache\"\n")
