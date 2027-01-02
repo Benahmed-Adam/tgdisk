@@ -754,7 +754,7 @@ TEST_CASE("write: a file whose contents cannot be read does not hold back the ot
     const auto big = random_content(block);
     machine.put(big, "/broken.bin");
     machine.put("sent", "/sent.txt");
-    Disk disk(machine, channels, 200ms);
+    Disk disk(machine, channels, 1s);  // enough to take the contents away first
     const auto handle = disk.open("/broken.bin");
     REQUIRE(disk.write(handle, 0, big.substr(0, local ? block : frame)));
     disk.core->close(handle);

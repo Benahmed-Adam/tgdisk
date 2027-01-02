@@ -181,6 +181,56 @@ TEST_CASE("disk: a frame wanted by several readers is downloaded only once") {
     CHECK(disk.network.reads.size() == 1);
 }
 
+TEST_CASE("disk: a file of a few MiB comes in one request, with its hashes if they are unknown") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.frames_per_block = 20;
+    const auto frames = GENERATE(as<std::size_t>(), 1, 5, 8);
+    const auto content = random_content(frames * frame - 1000);
+    machine.put(content, "/a.bin");
+    if (GENERATE(false, true)) machine.rebuild();
+    {
+        Disk disk(machine, channels);
+        const auto handle = disk.open("/a.bin");
+        for (std::size_t i = 0; i < frames; ++i) CHECK((disk.read(handle, i * frame, frame) == content.substr(i * frame, frame)));
+        CHECK(disk.network.reads.size() == 1);
+        CHECK(cached(machine) == frames);
+    }
+    Disk disk(machine, channels);  // the hashes are known from now on
+    CHECK((disk.read(disk.open("/a.bin"), 0, content.size()) == content));
+    CHECK(disk.network.reads.empty());
+}
+
+TEST_CASE("disk: a frame damaged in a file of a few MiB does not prevent reading its neighbours") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.frames_per_block = 20;
+    const auto content = random_content(5 * frame);
+    machine.put(content, "/a.bin");
+    if (GENERATE(false, true)) machine.rebuild();
+    flip_byte(*fs::directory_iterator(channels.path / "data"), 3 * frame + 7);
+    Disk disk(machine, channels);
+    const auto handle = disk.open("/a.bin");
+    for (std::size_t i = 0; i < 5; ++i) {
+        INFO("frame " << i);
+        CHECK((disk.read(handle, i * frame, frame) == (i == 3 ? "error" : content.substr(i * frame, frame))));
+    }
+}
+
+TEST_CASE("disk: a slow network gets smaller requests") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.frames_per_block = 20;
+    const auto content = random_content(8 * frame);
+    for (const auto* name : {"/a.bin", "/b.bin"}) machine.put(content, name);
+    Disk disk(machine, channels, 1ull << 30, 3s);
+    disk.network.hook = [](std::string_view) { std::this_thread::sleep_for(1100ms); };
+    CHECK((disk.read(disk.open("/a.bin"), 0, 8 * frame) == content));
+    CHECK(disk.network.last().size == 8 * frame);
+    CHECK((disk.read(disk.open("/b.bin"), 0, frame) == content.substr(0, frame)));
+    CHECK(disk.network.last().size == 4 * frame);
+}
+
 TEST_CASE("disk: prefetching follows a sequential read and stops at a seek") {
     const Folder channels;
     Machine machine(channels);
@@ -206,7 +256,7 @@ TEST_CASE("disk: prefetching follows a sequential read and stops at a seek") {
     CHECK(cached(machine) == 39);
     CHECK(disk.network.count(Priority::interactive) == 3);
     CHECK(disk.network.count(Priority::prefetch) <= 8);  // 36 frames, requested in groups
-    CHECK(std::ranges::max(disk.network.reads, {}, &Network::Read::size).size == prefetch_group * frame);
+    CHECK(std::ranges::max(disk.network.reads, {}, &Network::Read::size).size == largest_group * frame);
 
     // A seek forgets what has not left yet, and goes ahead of the rest.
     for (std::size_t i = 60; i < 65; ++i) read(i);
@@ -229,7 +279,8 @@ TEST_CASE("disk: prefetching follows a sequential read and stops at a seek") {
 TEST_CASE("disk: offline, the cache stays readable and the rest fails after the timeout") {
     const Folder channels;
     Machine machine(channels);
-    const auto content = random_content(3 * frame);
+    machine.frames_per_block = 20;
+    const auto content = random_content(10 * frame);
     machine.put(content, "/a.bin");
     {
         Disk disk(machine, channels);
@@ -278,7 +329,7 @@ TEST_CASE("disk: a damaged cache is repaired") {
         CHECK(disk.network.reads.size() == downloads);
         CHECK(cached(machine) == 2);
     };
-    check(2);
+    check(1);
     check(0);
     fs::path first;
     for (const auto& entry : fs::directory_iterator(folder))
@@ -302,7 +353,7 @@ TEST_CASE("disk: a damaged cache is repaired") {
     SECTION("unreadable database") {
         for (const auto* name : {"cache.db-wal", "cache.db-shm"}) fs::remove(folder / name);
         write_file(folder / "cache.db", std::string(5000, 'x'));
-        check(2);
+        check(1);
     }
     SECTION("rebuilt index") {
         machine.rebuild();
