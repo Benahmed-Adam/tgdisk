@@ -185,6 +185,9 @@ void keep_unsent(Index& old, Index& fresh) {
     for (const auto& record : lost) spdlog::warn("operation never published, to be done again: {}", record);
 }
 
+// Created again after it was lost, or never used.
+bool knows_nothing(Index& index) { return index.head().seq == 0 && index.staged().empty(); }
+
 // Without an index, the files waiting to be sent have lost their names: they are put aside, never deleted.
 void set_aside(const fs::path& staging) {
     if (!fs::exists(staging) || fs::is_empty(staging)) return;
@@ -194,6 +197,10 @@ void set_aside(const fs::path& staging) {
 }
 
 }  // namespace
+
+void set_aside_nameless(Index& index, const fs::path& staging) {
+    if (knows_nothing(index)) set_aside(staging);
+}
 
 void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     std::optional<Index> old;
@@ -240,7 +247,7 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     if (index->head().seq == 0) replay(meta.segments().get());
     auto missing = index->block_uids();
     spdlog::info("{} operations replayed", index->head().seq);
-    if (old) keep_unsent(*old, *index);
+    if (old && !knows_nothing(*old)) keep_unsent(*old, *index);
     else set_aside(index_file.parent_path() / "staging");
     index.reset();
     old.reset();

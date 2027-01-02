@@ -583,6 +583,13 @@ TEST_CASE("write: a checkpoint is added to META once enough segments were publis
     CHECK(second.tree() == machine.tree());
 }
 
+TEST_CASE("write: a disk where nothing was ever sent keeps its files at the next mount") {
+    const Folder channels;
+    Machine machine(channels);
+    Disk(machine, channels, 1h).save("/a.txt", "new");
+    CHECK(Disk(machine, channels, 1h).read("/a.txt") == "new");
+}
+
 TEST_CASE("write: a rebuild keeps what was not sent, even without an index") {
     const Folder channels;
     Machine machine(channels);
@@ -603,7 +610,15 @@ TEST_CASE("write: a rebuild keeps what was not sent, even without an index") {
     }
     SECTION("lost index") {
         for (const auto* suffix : {"", "-wal", "-shm"}) fs::remove(fs::path(machine.index_file) += suffix);
-        machine.rebuild();
+        SECTION("rebuilt") { machine.rebuild(); }
+        SECTION("rebuilt after a command has created it again") {
+            CHECK(machine.tree().empty());
+            machine.rebuild();
+        }
+        SECTION("not rebuilt") {}
+        Disk disk(machine, channels);
+        for (int i = 0; i < 1000 && !disk.core->stat(Disk::path("/a.txt")); ++i) std::this_thread::sleep_for(10ms);
+        CHECK(disk.read("/a.txt") == "sent");
         std::vector<std::string> kept;
         for (const auto& folder : fs::directory_iterator(machine.folder.path))
             if (utf8(folder.path().filename()).starts_with("staging-lost-"))

@@ -507,6 +507,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         Index index(index_file);
+        set_aside_nameless(index, context.folder(target) / "staging");
         const auto writer = machine_id(config.data_dir);
         if (*check) {
             const auto damaged = verify(index, *stores.data, deep);

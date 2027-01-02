@@ -40,9 +40,14 @@ expect("7  café.txt")
 tgdisk(1 ${store} bench /copy.txt)
 expect("100 MB")
 
-# Lost index: everything comes back from META.
+# Lost index: everything comes back from META. What was not sent is put aside before the new index learns anything.
+file(WRITE "${WORK}/dåta/disks/Main/staging/1" "never sent")
 file(REMOVE "${WORK}/dåta/disks/Main/index.db")
 tgdisk(1 ${store} get /copy.txt "${WORK}/received.txt")
+file(GLOB kept "${WORK}/dåta/disks/Main/staging-lost-*/1")
+if(NOT kept)
+  message(FATAL_ERROR "the file never sent was not put aside")
+endif()
 tgdisk(1 ${store} put "${WORK}/café.txt" /other.txt)
 expect("tgdisk rebuild")
 tgdisk(0 ${store} rebuild)

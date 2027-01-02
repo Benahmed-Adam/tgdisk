@@ -164,6 +164,8 @@ A checkpoint holds the same records as the segments, in the same order, so the `
 3. Go through DATA to report missing or orphan blocks.
 4. Recover the missing frame hashes from the footer of the blocks, at the first read.
 
+Files not sent yet keep their names if the old index can be read. If `index.db` is lost, nothing tells these names any more. Before the new index learns anything, at the rebuild, at the next mount or at the next command, what the staging contains is put aside in a `staging-lost-…` folder next to it. Only `tgdisk delete` erases that folder.
+
 ### Sudden stop during a write
 
 | Moment of the stop | State at restart | Recovery |
