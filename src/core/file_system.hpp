@@ -78,7 +78,8 @@ public:
     Status rename(const TgPath& from, const TgPath& to, bool replace);
     Status can_remove(const TgPath& path);
     Status remove(const TgPath& path);
-    Status set_mtime(std::int64_t ino, std::int64_t mtime_ns);
+    // What is written next through `handle`, if given, keeps this date, as on NTFS.
+    Status set_mtime(std::int64_t ino, std::int64_t mtime_ns, Handle handle = 0);
 
     // To be called once, when META can be reached: receives what it has published, then sends what is waiting, in the
     // background.

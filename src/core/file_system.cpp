@@ -73,6 +73,7 @@ struct FileSystemCore::OpenFile {
     Handle handle;
     std::shared_ptr<Node> node;
     bool write;
+    std::atomic<bool> dated = false;  // the program chose the date: what it writes next through this handle keeps it
 
     std::mutex mutex;  // guards what follows
     std::uint64_t begin = std::numeric_limits<std::uint64_t>::max();  // last frame read
@@ -565,7 +566,7 @@ Result<std::size_t> FileSystemCore::write(Handle handle, std::optional<std::uint
             throw;
         }
         node.written = std::max(node.written, end);
-        node.mtime_ns = now_ns();
+        if (!file->dated) node.mtime_ns = now_ns();
         return bytes.size();
     });
 }
@@ -606,7 +607,7 @@ Status FileSystemCore::resize(Handle handle, std::uint64_t size) {
         }
         if (size < before) shrink(node, size);
         node.written = std::min(node.written, size);
-        node.mtime_ns = now_ns();
+        if (!file->dated) node.mtime_ns = now_ns();
         return std::nullopt;
     });
 }
@@ -802,15 +803,18 @@ Status FileSystemCore::remove(const TgPath& path) {
     });
 }
 
-Status FileSystemCore::set_mtime(std::int64_t ino, std::int64_t mtime_ns) {
+Status FileSystemCore::set_mtime(std::int64_t ino, std::int64_t mtime_ns, Handle handle) {
     return guard([&]() -> Status {
+        const auto file = find(handle);
         const Lock lock(index_mutex_);
         if (!writable_) return Errc::read_only;
         const auto entry = index_.stat(ino);
         if (!entry) return Errc::not_found;
-        if (const auto node = nodes_.find(ino); node != nodes_.end() && node->second->writing) {
-            node->second->mtime_ns = mtime_ns;
-        } else if (entry->mtime_ns != mtime_ns && ino != 1) {
+        if (file) file->dated = true;
+        const auto node = nodes_.find(ino);
+        if (node != nodes_.end()) node->second->mtime_ns = mtime_ns;
+        if (node != nodes_.end() && node->second->writing) return std::nullopt;
+        if (entry->mtime_ns != mtime_ns && ino != 1) {
             index_.transaction([&] {
                 index_.set_staged_mtime(ino, mtime_ns);  // contents not sent yet will be published with this date
                 if (std::ranges::all_of(index_.staged(ino), [](const StagedFile& file) { return file.seq != 0; }))
