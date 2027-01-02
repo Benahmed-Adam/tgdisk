@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -82,13 +84,17 @@ struct Telegram {
         std::size_t begin;
         std::size_t end;
         std::int32_t priority;
+        std::size_t ready = 0;  // from `begin`, known to the client
     };
     std::map<std::int32_t, std::vector<Download>> downloaded;  // cached ranges, by file
     bool slow = false;                                         // reads wait for finish_downloads()
     std::size_t together = 1;                                  // no file is read before this many uploads are requested
     std::map<std::int32_t, Download> downloading;              // one range at a time per file
-    bool interrupted = false;  // a read replaced another one: the real TDLib ends up dropping its connection
+    bool interrupted = false;  // a read abandoned data on its way: the real TDLib ends up dropping its connection
+    std::size_t on_the_way = 2 << 20;                          // what TDLib requests ahead
+    bool premium = false;
     std::vector<std::int32_t> priorities;                      // of the requested reads, in order
+    std::vector<std::pair<std::size_t, std::size_t>> ranges;   // those of the same reads
     std::atomic<int> reopened = 0;                             // times the connections were reopened
 
     void send(std::uint64_t request, td_api::Function& function) {
@@ -120,14 +126,28 @@ struct Telegram {
         REQUIRE(changed.wait_for(lock, std::chrono::seconds(10), [&] { return priorities.size() >= count; }));
     }
 
-    // Tells the client that a little more of each file has arrived.
-    void advance_downloads() {
+    // Tells the client that `size` more bytes of each file have arrived. What completes a range is left to finish_downloads().
+    void advance_downloads(std::size_t size = 0) {
         const std::lock_guard lock(mutex);
-        for (const auto& [id, download] : downloading) {
+        for (auto& [id, download] : downloading) {
+            download.ready = std::min(download.ready + size, download.end - download.begin);
+            auto part = download;
+            part.end = download.begin + download.ready;
+            downloaded[id].push_back(part);
             auto file = make_object<td_api::file>();
             file->id_ = id;
+            file->local_ = make_object<td_api::localFile>();
+            file->local_->download_offset_ = static_cast<std::int64_t>(download.begin);
+            file->local_->downloaded_prefix_size_ = static_cast<std::int64_t>(download.ready);
             responses.push_back({1, 0, make_object<td_api::updateFile>(std::move(file))});
         }
+        changed.notify_all();
+    }
+
+    void fail_downloads(int code, const std::string& message) {
+        const std::lock_guard lock(mutex);
+        for (const auto& [file, download] : downloading) respond(download.request, make_object<td_api::error>(code, message));
+        downloading.clear();
         changed.notify_all();
     }
 
@@ -156,6 +176,7 @@ private:
                 return check(request.api_id_ > 0 && !request.api_hash_.empty(), "Valid api_id must be provided");
             }
             case td_api::getAuthorizationState::ID:
+                responses.push_back({1, 0, make_object<td_api::updateOption>("is_premium", make_object<td_api::optionValueBoolean>(premium))});
                 responses.push_back({1, 0, make_object<td_api::updateConnectionState>(make_object<td_api::connectionStateReady>())});
                 if (step == "phone") return make_object<td_api::authorizationStateWaitPhoneNumber>();
                 if (step == "code") return make_object<td_api::authorizationStateWaitCode>();
@@ -270,10 +291,14 @@ private:
                 const auto size = content(request.file_id_).size();
                 const auto offset = static_cast<std::size_t>(request.offset_);
                 const auto limit = request.limit_ == 0 ? size : static_cast<std::size_t>(request.limit_);
-                const Download download{request_id, offset, std::min(size, offset + limit), request.priority_};
+                Download download{request_id, offset, std::min(size, offset + limit), request.priority_};
                 priorities.push_back(request.priority_);
+                ranges.emplace_back(offset, download.end);
                 if (const auto previous = downloading.extract(request.file_id_)) {
-                    interrupted = true;
+                    // The end of a range can move, unless it leaves out what is on its way.
+                    const auto& [_, begin, end, priority, ready] = previous.mapped();
+                    interrupted |= begin != offset || download.end < std::min(end, begin + ready + on_the_way);
+                    download.ready = begin == offset ? ready : 0;
                     respond(previous.mapped().request,
                             make_object<td_api::error>(200, "Canceled by another downloadFile request"));
                 }
@@ -287,7 +312,7 @@ private:
             case td_api::readFilePart::ID: {
                 const auto& request = static_cast<td_api::readFilePart&>(function);
                 const auto offset = static_cast<std::size_t>(request.offset_);
-                for (const auto& [_, begin, end, priority] : downloaded[request.file_id_]) {
+                for (const auto& [_, begin, end, priority, ready] : downloaded[request.file_id_]) {
                     const auto count = request.count_ == 0 ? end - offset : static_cast<std::size_t>(request.count_);
                     if (offset >= begin && offset + count <= end)
                         return make_object<td_api::data>(content(request.file_id_).substr(offset, count));
@@ -610,6 +635,176 @@ TEST_CASE("Telegram: an urgent read goes ahead of those waiting, without interru
     CHECK(server.priorities == std::vector{8, 32, 8});
     CHECK_FALSE(server.interrupted);
     CHECK(server.downloaded.empty());
+}
+
+namespace {
+
+using Range = std::pair<std::size_t, std::size_t>;
+constexpr std::size_t mib = 1 << 20;
+
+// A document of `size` MiB, whose every position can be recognized, read MiB by MiB from several threads.
+struct LargeFile {
+    explicit LargeFile(Telegram& telegram, std::size_t size) : server(telegram), content(size * mib, '\0') {
+        for (std::size_t i = 0; i < content.size(); i += 64) content[i] = static_cast<char>(i / mib + i / 64 % 251);
+        server.channels[-1] = {"tgdisk DATA", false, true, {{server_id, "tgfs1 x", content}}};
+        data.emplace(connect(folder), -1);
+        server.slow = true;
+    }
+    // True once the right bytes are there.
+    std::future<bool> read(std::size_t begin, std::size_t end, Priority priority = Priority::prefetch) {
+        return std::async(std::launch::async, [=, this] {
+            const auto size = static_cast<std::uint32_t>((end - begin) * mib);
+            return text(data->read(server_id, begin * mib, size, priority).get()) == content.substr(begin * mib, size);
+        });
+    }
+    // The same, once it has requested its range.
+    std::future<bool> request(std::size_t begin, std::size_t end, Priority priority = Priority::prefetch) {
+        const auto count = server.ranges.size() + 1;
+        auto result = read(begin, end, priority);
+        server.wait_downloads(count);
+        return result;
+    }
+
+    const Folder folder;
+    Telegram& server;
+    std::string content;
+    std::optional<TelegramStore> data;
+};
+
+bool over(const std::future<bool>& read) { return read.wait_for(std::chrono::seconds(5)) == std::future_status::ready; }
+bool waits(const std::future<bool>& read) { return read.wait_for(std::chrono::milliseconds(150)) == std::future_status::timeout; }
+
+}  // namespace
+
+TEST_CASE("Telegram: a read that follows the running one extends it") {
+    Telegram server;
+    LargeFile file(server, 32);
+    auto first = file.request(0, 8);
+    auto second = file.request(8, 16);
+    server.advance_downloads(7 * mib);
+    CHECK(waits(first));
+    server.advance_downloads(1 * mib);
+    REQUIRE(over(first));  // without waiting for the second one
+    CHECK(first.get());
+    auto third = file.request(16, 24);
+    server.advance_downloads(16 * mib);
+    REQUIRE(over(second));
+    CHECK(second.get());
+    CHECK(waits(third));  // TDLib has not answered yet, and would delete the file during its download
+    server.finish_downloads();
+    CHECK(third.get());
+    CHECK(server.ranges == std::vector{Range(0, 8 * mib), Range(0, 16 * mib), Range(0, 24 * mib)});
+    CHECK_FALSE(server.interrupted);
+    CHECK(server.downloaded.empty());
+}
+
+TEST_CASE("Telegram: an urgent read shortens the running one, without abandoning what is on its way") {
+    Telegram server;
+    server.premium = GENERATE(false, true);
+    if (server.premium) server.on_the_way = 16 * mib;
+    LargeFile file(server, 48);
+    auto first = file.request(0, 8);
+    auto second = file.request(8, 32);
+    server.advance_downloads(2 * mib);
+    CHECK(waits(first));
+    auto jump = file.request(40, 41, Priority::interactive);
+    const auto end = (server.premium ? 20 : 6) * mib;
+    CHECK(server.ranges.back() == Range(0, end));
+    server.finish_downloads();
+    server.wait_downloads(4);
+    CHECK(server.ranges[3] == Range(40 * mib, 41 * mib));
+    server.finish_downloads();
+    CHECK(jump.get());
+    // The rest then starts again, without what is before it if nobody waits for it any more.
+    server.wait_downloads(server.premium ? 5 : 6);
+    CHECK(server.ranges.back() == (server.premium ? Range(8 * mib, 32 * mib) : Range(0, 32 * mib)));
+    server.finish_downloads();
+    CHECK(first.get());
+    CHECK(second.get());
+    CHECK_FALSE(server.interrupted);
+    CHECK(server.downloaded.empty());
+}
+
+TEST_CASE("Telegram: a read that keeps extending itself does not hold up one elsewhere in the file") {
+    Telegram server;
+    LargeFile file(server, 32);
+    auto running = file.request(0, 4);
+    auto elsewhere = file.read(20, 24);
+    CHECK(waits(elsewhere));
+    auto next = file.read(4, 8);
+    CHECK(waits(next));
+    CHECK(server.ranges.size() == 1);
+    server.finish_downloads();
+    server.wait_downloads(2);
+    server.finish_downloads();
+    server.wait_downloads(3);
+    server.finish_downloads();
+    CHECK((running.get() && elsewhere.get() && next.get()));
+    CHECK(server.ranges == std::vector{Range(0, 4 * mib), Range(20 * mib, 24 * mib), Range(4 * mib, 8 * mib)});
+    CHECK_FALSE(server.interrupted);
+}
+
+TEST_CASE("Telegram: every read of an extended download gets its error, or tries again after an imposed wait") {
+    Telegram server;
+    LargeFile file(server, 16);
+    auto first = file.request(0, 4);
+    auto second = file.request(4, 8);
+    SECTION("imposed wait") {
+        server.fail_downloads(400, flood_wait);
+        // Either one may try again first: only the order 0 then 4 is an extension.
+        for (const auto* read : {&first, &second})
+            while (read->wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) server.finish_downloads();
+        CHECK((first.get() && second.get()));
+        CHECK_FALSE(server.interrupted);
+        CHECK(server.downloaded.empty());
+    }
+    SECTION("final error") {
+        server.fail_downloads(400, "FILE_REFERENCE_INVALID");
+        CHECK_THROWS_WITH(first.get(), ContainsSubstring("FILE_REFERENCE_INVALID"));
+        CHECK_THROWS_WITH(second.get(), ContainsSubstring("FILE_REFERENCE_INVALID"));
+        server.slow = false;
+        CHECK(file.read(0, 4).get());  // the next one starts from nothing
+    }
+    SECTION("closed session") {
+        file.data->close();
+        CHECK_THROWS_AS(first.get(), Error);
+        CHECK_THROWS_AS(second.get(), Error);
+    }
+}
+
+TEST_CASE("Telegram: reads that extend, shorten and wait for each other return the right bytes") {
+    Telegram server;
+    LargeFile file(server, 64);
+    std::atomic<bool> stop = false;
+    std::atomic<int> wrong = 0;
+    std::jthread arrivals([&] {
+        for (int i = 0; !stop; ++i) {
+            if (i % 5 == 4) server.finish_downloads();
+            else server.advance_downloads(mib);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    {
+        std::vector<std::jthread> threads;
+        for (int thread = 0; thread < 6; ++thread)
+            threads.emplace_back([&, thread] {
+                for (std::size_t i = 0; i < 16; ++i) {
+                    // Two pairs read on from different places, and two threads jump.
+                    const auto place = thread < 4 ? (thread / 2 * 32 + (i * 2 + thread % 2) * 4) % 64 : (i * 29 + thread) % 64;
+                    const bool jumps = thread >= 4;
+                    try {
+                        wrong += !file.read(place, place + (jumps ? 1 : 4), jumps ? Priority::interactive : Priority::prefetch).get();
+                    } catch (const Error&) {
+                        ++wrong;
+                    }
+                }
+            });
+    }
+    stop = true;
+    CHECK(wrong == 0);
+    CHECK_FALSE(server.interrupted);
+    CHECK(server.downloaded.empty());
+    CHECK(server.reopened == 0);
 }
 
 TEST_CASE("Telegram: closing the session frees an unanswered read") {
