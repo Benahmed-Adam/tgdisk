@@ -38,6 +38,9 @@ auto guard(Work work) -> decltype(work()) {
     }
 }
 
+// Whether a file has another version than the one being written.
+bool has_older(Index& index, std::int64_t ino) { return index.sent(ino) || index.staged(ino).size() > 1; }
+
 }  // namespace
 
 // What the handles of a file share. `parts` tells which bytes are in `local`, and which in `sent`.
@@ -46,6 +49,7 @@ struct FileSystemCore::Node {
     std::int64_t ino = 0;  // 0 once deleted
     int handles = 0;
     int writers = 0;
+    bool temporary = false;
     std::uint64_t replaced = 0;  // while `writing`, size the index still counts for this file
     std::uint64_t room = 0;      // while `writing`, bytes counted in the staging
 
@@ -54,9 +58,10 @@ struct FileSystemCore::Node {
     std::atomic<bool> writing = false;  // `local` is not complete yet
     std::atomic<std::int64_t> mtime_ns = 0;
 
-    std::shared_mutex mutex;  // guards `local` and `parts`
+    std::shared_mutex mutex;  // guards what follows
     LocalFile local;          // closed if the whole file is in `sent`
     StagedFile parts;         // what goes to the index, except the size and the date, which are above
+    std::uint64_t written = 0;  // where what programs wrote ends: the size may have been announced before the contents
 
     CachedFile sent;  // never changes
 };
@@ -97,9 +102,26 @@ FileSystemCore::FileSystemCore(Index& index, BlockStore& data, CacheOptions cach
 
 FileSystemCore::~FileSystemCore() {
     uploader_.reset();
-    // Files closed while the drive was full or failing: last chance.
     for (const auto& [ino, node] : nodes_)
-        if (node->writing && node->writers == 0) finish(*node);
+        if (node->writing) guard([&] { return finish_at_unmount(*node); });
+}
+
+// Last chance for the files closed while the drive was full or failing, and for the new ones that programs still have open:
+// nothing else holds what they wrote. If there is an older version, recover() brings it back next to the one being written.
+Status FileSystemCore::finish_at_unmount(Node& node) {
+    if (node.writers > 0) {
+        const Lock lock(index_mutex_);
+        if (node.temporary || node.written == 0 || has_older(index_, node.ino)) return std::nullopt;
+        if (node.written < node.size) {
+            // Explorer announces the size before copying: this copy is not finished, and must not look like it is.
+            const auto path = index_.path(node.ino).value(), kept = index_.free_path(path, true);
+            index_.transaction([&] { index_.move_unsent(node.ino, kept); });
+            node.size = node.written;
+            spdlog::warn("the copy of {} was not finished: kept as {}", path.str(), kept.str());
+        }
+    }
+    finish(node);
+    return std::nullopt;
 }
 
 // After a stop, sudden or not. Nothing complete is ever deleted.
@@ -127,7 +149,7 @@ void FileSystemCore::recover() {
         copy.ready_ns = 0;
         const auto room = copy.staged_bytes(0, size);  // nothing if no program had the time to write
         index_.transaction([&] {
-            const bool older = index_.sent(row.ino) || index_.staged(row.ino).size() > 1;
+            const bool older = has_older(index_, row.ino);
             if (older && !row.complete && room > 0) {
                 // The previous version comes back, next to what was being written.
                 const auto kept = index_.free_path(path, true);
@@ -304,7 +326,7 @@ Status FileSystemCore::check_parent(const TgPath& path) {
     return std::nullopt;
 }
 
-Result<Handle> FileSystemCore::create(const TgPath& path) {
+Result<Handle> FileSystemCore::create(const TgPath& path, bool temporary) {
     return guard([&]() -> Result<Handle> {
         const Lock lock(index_mutex_);
         if (const auto error = check_parent(path)) return *error;
@@ -315,6 +337,7 @@ Result<Handle> FileSystemCore::create(const TgPath& path) {
         node->local = LocalFile(file, true);
         node->mtime_ns = now_ns();
         node->writing = true;
+        node->temporary = temporary;
         try {
             index_.transaction([&] {
                 node->ino = index_.add_unsent(path, random_id(), node->mtime_ns);
@@ -513,6 +536,7 @@ Result<std::size_t> FileSystemCore::write(Handle handle, std::optional<std::uint
             shrink(node, before);
             throw;
         }
+        node.written = std::max(node.written, end);
         node.mtime_ns = now_ns();
         return bytes.size();
     });
@@ -541,6 +565,7 @@ Status FileSystemCore::resize(Handle handle, std::uint64_t size) {
             keep_parts(node, std::move(parts));
         }
         if (size < before) shrink(node, size);
+        node.written = std::min(node.written, size);
         node.mtime_ns = now_ns();
         return std::nullopt;
     });

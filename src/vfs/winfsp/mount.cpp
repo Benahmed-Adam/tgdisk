@@ -280,7 +280,7 @@ private:
             if (options & FILE_DIRECTORY_FILE) {
                 if (const auto error = core.make_folder(path)) return self(disk).missing(path, *error);
             } else {
-                const auto created = core.create(path);
+                const auto created = core.create(path, (options & FILE_DELETE_ON_CLOSE) != 0);
                 if (!created) return self(disk).missing(path, created.error());
                 handle = *created;
             }
