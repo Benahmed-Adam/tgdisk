@@ -547,6 +547,40 @@ TEST_CASE("write: cuts are tried again, without sending a block twice") {
     CHECK(disk.read("/a.txt") == "content");
 }
 
+TEST_CASE("write: a file whose contents cannot be read does not hold back the others") {
+    // What is missing: its copy on this computer, or the rest of a file changed in part, on Telegram.
+    const bool local = GENERATE(true, false), repaired = GENERATE(true, false);
+    INFO("local: " << local << ", repaired: " << repaired);
+    const Folder channels;
+    Machine machine(channels);
+    const auto big = random_content(block);
+    machine.put(big, "/broken.bin");
+    machine.put("sent", "/sent.txt");
+    Disk disk(machine, channels, 200ms);
+    const auto handle = disk.open("/broken.bin");
+    REQUIRE(disk.write(handle, 0, big.substr(0, local ? block : frame)));
+    disk.core->close(handle);
+    const auto missing = fs::directory_iterator(local ? machine.folder.path / "staging" : channels.path / "data")->path();
+    const auto away = machine.folder.path / "away";
+    fs::rename(missing, away);
+
+    const auto wait = [&](std::size_t files) {
+        for (int i = 0; i < 1000 && disk.core->waiting().files != files; ++i) std::this_thread::sleep_for(10ms);
+        return disk.core->waiting().files == files;
+    };
+    for (const auto* name : {"/1.txt", "/2.txt", "/3.txt"}) disk.save(name, "good");
+    CHECK(wait(1));
+    for (const auto* name : {"/1.txt", "/2.txt", "/3.txt"}) CHECK(Index(machine.index_file).file(Disk::path(name)));
+    CHECK_THAT(disk.core->waiting().problem, ContainsSubstring("/broken.bin"));
+    if (repaired) fs::rename(away, missing);
+    else CHECK_FALSE(disk.core->remove(Disk::path("/broken.bin")));
+    CHECK(wait(0));
+    disk.settle();
+    for (int i = 0; i < 100 && !disk.core->waiting().problem.empty(); ++i) std::this_thread::sleep_for(10ms);
+    CHECK(disk.core->waiting().problem.empty());
+    if (repaired) CHECK((machine.get("/broken.bin") == big));
+}
+
 TEST_CASE("write: the sizes of the disk and of the staging are enforced") {
     const Folder channels;
     Machine machine(channels);

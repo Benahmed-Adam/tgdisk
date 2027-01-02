@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <format>
 #include <random>
+#include <set>
 
 #include "codec/block.hpp"
 #include "core/transfer.hpp"
@@ -27,6 +28,11 @@ std::chrono::milliseconds delay(int failures) {
     const auto base = std::min<std::chrono::milliseconds>(1s * (1 << std::min(failures, 10)), 5min);
     return base + std::chrono::milliseconds(random() % (base.count() / 4));
 }
+
+// The contents of one file cannot be read: the others can still leave.
+struct Unreadable : Error {
+    using Error::Error;
+};
 
 // Block being sent, deleted whatever happens.
 struct TemporaryFile {
@@ -74,7 +80,7 @@ void Uploader::wake() {
 
 std::string Uploader::error() {
     const std::lock_guard lock(mutex_);
-    return error_;
+    return error_.empty() ? unreadable_ : error_;
 }
 
 void Uploader::run() {
@@ -98,6 +104,7 @@ void Uploader::run() {
         if (stopping_) return;
         if (!error.empty()) spdlog::warn("upload postponed: {}", error);
         error_ = error;
+        unreadable_ = postponed_.empty() ? "" : postponed_.begin()->second.reason;
         // After a failure, a new file does not shorten the delay.
         const auto ready = [&] { return stopping_ || (woken_ && error_.empty()); };
         // The longest time_point overflows once converted by wait_until.
@@ -112,16 +119,32 @@ void Uploader::run() {
 Uploader::Clock::time_point Uploader::work() {
     flush();
     std::variant<StagedFile, std::int64_t> next;
+    auto retry = Clock::time_point::max();
     {
         const std::lock_guard lock(index_mutex_);
-        next = index_.next_staged(now_ns(), std::chrono::nanoseconds(options_.quiet).count());
+        std::erase_if(postponed_, [&](const auto& file) { return !index_.staged(file.first); });
+        std::set<std::string> skipped;
+        for (const auto& [file, postponed] : postponed_) {
+            if (postponed.until <= Clock::now()) continue;
+            skipped.insert(file);
+            retry = std::min(retry, postponed.until);
+        }
+        next = index_.next_staged(now_ns(), std::chrono::nanoseconds(options_.quiet).count(), skipped);
     }
     if (const auto* staged = std::get_if<StagedFile>(&next)) {
-        send(*staged);
+        try {
+            send(*staged);
+        } catch (const Unreadable& error) {
+            if (const std::lock_guard lock(mutex_); stopping_) return Clock::now();  // the unmount cut the read
+            spdlog::warn("{}", error.what());
+            auto& postponed = postponed_[staged->file];
+            postponed.until = Clock::now() + delay(postponed.failures++);
+            postponed.reason = error.what();
+        }
         return Clock::now();
     }
     checkpoint();
-    auto until = flush_at_.value_or(Clock::time_point::max());
+    auto until = std::min(retry, flush_at_.value_or(Clock::time_point::max()));
     if (const auto ready = std::get<std::int64_t>(next); ready != 0)
         until = std::min(until, Clock::now() + std::chrono::ceil<std::chrono::milliseconds>(std::chrono::nanoseconds(ready - now_ns())));
     return until;
@@ -179,15 +202,22 @@ void Uploader::send(const StagedFile& staged) {
     std::map<std::uint32_t, BlockRef> known;
     MessageId last_message = 0;
     std::string name;
+    const auto unreadable = [&](const std::exception& error) {
+        return Unreadable(std::format("{} cannot be read, and waits: {}", name, error.what()));
+    };
     {
         const std::lock_guard lock(index_mutex_);
         if (!current(staged)) return;
-        source.emplace(local, false);
+        name = index_.path(staged.ino).value().str();
+        try {
+            source.emplace(local, false);
+        } catch (const std::exception& error) {
+            throw unreadable(error);
+        }
         base = index_.staged_base(staged.file);
         previous = index_.file(staged.ino).value_or(File{index_.file_id(staged.ino), 0, 0, {}});
         known = index_.staged_blocks(staged.ino);
         last_message = index_.last_message();
-        name = index_.path(staged.ino).value().str();
     }
     file = {previous.file_id, previous.gen + 1, staged.size, {}};
     const CachedFile sent(base);
@@ -197,13 +227,17 @@ void Uploader::send(const StagedFile& staged) {
     const auto block_count = static_cast<std::uint32_t>((file.size + block_payload - 1) / block_payload);
     std::uint64_t offset = 0;
     const auto next = [&](std::span<std::byte> frame) {
-        while (!frame.empty()) {
-            const auto part = staged.part(offset, offset + frame.size());
-            const auto piece = frame.first(static_cast<std::size_t>(part.end - offset));
-            if (!part.staged) sent.read(cache_, offset, piece);
-            else if (source->read(offset, piece) != piece.size()) throw Error(std::format("{}: staged file shortened", name));
-            frame = frame.subspan(piece.size());
-            offset = part.end;
+        try {
+            while (!frame.empty()) {
+                const auto part = staged.part(offset, offset + frame.size());
+                const auto piece = frame.first(static_cast<std::size_t>(part.end - offset));
+                if (!part.staged) sent.read(cache_, offset, piece);
+                else if (source->read(offset, piece) != piece.size()) throw Error("staged file shortened");
+                frame = frame.subspan(piece.size());
+                offset = part.end;
+            }
+        } catch (const std::exception& error) {
+            throw unreadable(error);
         }
     };
     // A block no program has touched is neither downloaded nor sent: this version uses the one already there. Its footer says

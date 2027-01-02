@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -53,7 +54,7 @@ public:
 
     // To be called when the index has something new to send.
     void wake();
-    // Why the last attempt failed, empty if all is well.
+    // Why the last attempt failed, or why a file cannot leave. Empty if all is well.
     std::string error();
 
 private:
@@ -76,12 +77,19 @@ private:
     // Only used by the thread.
     std::optional<Clock::time_point> flush_at_;
     std::optional<std::size_t> since_checkpoint_;  // segments, unknown until the first count
+    struct Postponed {
+        int failures = 0;
+        Clock::time_point until;
+        std::string reason;
+    };
+    std::map<std::string, Postponed> postponed_;  // staged files whose contents could not be read
 
     std::mutex mutex_;  // guards what follows. Taken after index_mutex_
     std::condition_variable changed_;
     bool stopping_ = false;
     bool woken_ = false;
     std::string error_;
+    std::string unreadable_;  // the reason of a postponed file
     std::thread thread_;
 };
 

@@ -122,8 +122,10 @@ public:
     std::vector<StagedFile> staged();
     std::vector<StagedFile> staged(std::int64_t ino);
     std::optional<StagedFile> staged(const std::string& file);
-    // First complete contents to send, or when the next ones will be (0: none). Files being written are left out.
-    std::variant<StagedFile, std::int64_t> next_staged(std::int64_t now_ns, std::int64_t quiet_ns);
+    // First complete contents to send, or when the next ones will be (0: none). Files being written are left out, like those
+    // of `skipped`, named as in the staging folder.
+    std::variant<StagedFile, std::int64_t> next_staged(std::int64_t now_ns, std::int64_t quiet_ns,
+                                                       const std::set<std::string>& skipped = {});
     void stage(const StagedFile& file, const File& base = {});
     File staged_base(const std::string& file);     // its identifier and its blocks only
     void update_staged(const StagedFile& file);
