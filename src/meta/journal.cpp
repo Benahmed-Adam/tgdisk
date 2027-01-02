@@ -7,7 +7,6 @@
 #include <format>
 #include <map>
 #include <optional>
-#include <set>
 
 #include "platform/platform.hpp"
 
@@ -145,9 +144,44 @@ void add_checkpoint(Index& index, std::mutex& mutex, MetaLog& meta) {
 
 namespace {
 
-// Brings to the fresh index what only the old one knows: files waiting to be sent, and files sent whose publication on META
-// never happened.
-void keep_unsent(Index& old, Index& fresh) {
+// Brings to the fresh index what only the old one knows: files sent whose publication on META never happened, and files waiting
+// to be sent, in `staging`.
+void keep_unsent(Index& old, Index& fresh, const fs::path& staging) {
+    std::vector<std::string> lost, others;  // operations META does not have, and those this computer did not know
+    for (auto& record : old.pending())
+        if (!fresh.seq_of(record)) lost.push_back(std::move(record));
+    if (!lost.empty())
+        for (auto& record : fresh.published())
+            if (!old.seq_of(record)) others.push_back(std::move(record));
+    const auto published = fresh.files();
+    for (const auto& [ino, file] : old.files()) {
+        const auto concerns = [key = std::format(R"("file_id":"{}")", hex(file.file_id))](const std::string& record) {
+            return record.find(key) != std::string::npos;
+        };
+        if (std::erase_if(lost, concerns) == 0) continue;
+        const auto path = old.path(ino).value();
+        const auto mtime_ns = old.stat(ino).value().mtime_ns;
+        const auto older = std::ranges::find_if(published, [&](const auto& other) { return other.second.file_id == file.file_id; });
+        TgPath kept;
+        if (std::ranges::none_of(others, concerns)) {
+            kept = older != published.end() ? fresh.path(older->first).value() : fresh.free_path(path, false);
+            commit_file(fresh, kept, file, mtime_ns, old.writer().value());
+        } else {
+            // Changed elsewhere too: both are kept. A block belongs to one file, so this version is sent again, as another one.
+            StagedFile copy{.file = hex(random_id()) + ".bin", .complete = true, .size = file.size, .mtime_ns = mtime_ns,
+                            .base_size = file.size};
+            kept = fresh.free_path(path, true);
+            fs::create_directories(staging);  // missing if the disk was never mounted here
+            write_file(staging / copy.file, "");
+            fresh.transaction([&] {
+                copy.ino = fresh.add_unsent(kept, random_id(), mtime_ns);
+                fresh.stage(copy, file);
+            });
+        }
+        spdlog::info("{} was sent but not published, kept as {}", path.str(), kept.str());
+    }
+    for (const auto& record : lost) spdlog::warn("operation never published, to be done again: {}", record);
+
     std::map<std::int64_t, std::int64_t> inodes;  // from the old index to the fresh one
     const auto files = fresh.files();
     fresh.transaction([&] {
@@ -169,20 +203,6 @@ void keep_unsent(Index& old, Index& fresh) {
             spdlog::info("{} is still waiting to be sent, as {}", path.str(), fresh.path(staged.ino).value().str());
         }
     });
-    std::set<std::string> lost;
-    for (const auto& record : old.pending()) lost.insert(record);
-    for (const auto& [ino, file] : old.files()) {
-        const auto publication = std::ranges::find_if(lost, [&](const std::string& record) {
-            return record.find(std::format(R"("file_id":"{}","gen":{},)", hex(file.file_id), file.gen)) != std::string::npos;
-        });
-        if (publication == lost.end()) continue;
-        if (std::ranges::any_of(files, [&](const auto& other) { return other.second.file_id == file.file_id; })) continue;
-        const auto path = fresh.free_path(old.path(ino).value(), false);
-        commit_file(fresh, path, file, old.stat(ino).value().mtime_ns, old.writer().value());
-        spdlog::info("{} was sent but not published, kept as {}", old.path(ino).value().str(), path.str());
-        lost.erase(publication);
-    }
-    for (const auto& record : lost) spdlog::warn("operation never published, to be done again: {}", record);
 }
 
 // Created again after it was lost, or never used.
@@ -247,8 +267,9 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
     if (index->head().seq == 0) replay(meta.segments().get());
     auto missing = index->block_uids();
     spdlog::info("{} operations replayed", index->head().seq);
-    if (old && !knows_nothing(*old)) keep_unsent(*old, *index);
-    else set_aside(index_file.parent_path() / "staging");
+    const auto staging = index_file.parent_path() / "staging";
+    if (old && !knows_nothing(*old)) keep_unsent(*old, *index, staging);
+    else set_aside(staging);
     index.reset();
     old.reset();
     rename_database(index_file, previous);

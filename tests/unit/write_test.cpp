@@ -422,6 +422,81 @@ TEST_CASE("write: an upload gives way to what happens to its file") {
     if (what != 1) CHECK(machine.get(what == 0 ? "/a.txt" : "/b.txt") == expected);
 }
 
+TEST_CASE("write: a version sent but not published survives a rebuild, whatever another computer did") {
+    const Folder channels;
+    Machine first(channels), second(channels);
+    first.put("version 1", "/a.txt");
+    std::string expected, step_cut = "append", again;
+    std::function<void(Disk&)> elsewhere = [](Disk& disk) { disk.save("/b.txt", "other"); };
+    SECTION("nothing on this file") { expected = "/a.txt: version 2\n/b.txt: other\n"; }
+    SECTION("nothing on this file, changed again here") {
+        again = "version 3";
+        expected = "/a.txt: version 3\n/b.txt: other\n";
+    }
+    SECTION("moved it") {
+        elsewhere = [](Disk& disk) { REQUIRE_FALSE(disk.core->rename(Disk::path("/a.txt"), Disk::path("/b.txt"), false)); };
+        expected = "/b.txt: version 2\n";
+    }
+    SECTION("changed it") {
+        elsewhere = [](Disk& disk) { disk.save("/a.txt", "other"); };
+        expected = "/a (recovered).txt: version 2\n/a.txt: other\n";
+    }
+    SECTION("changed it, then deleted it") {
+        elsewhere = [](Disk& disk) {
+            disk.save("/a.txt", "other");
+            disk.settle();
+            REQUIRE_FALSE(disk.core->remove(Disk::path("/a.txt")));
+        };
+        expected = "/a (recovered).txt: version 2\n";
+    }
+    SECTION("changed it after the publication, whose confirmation was lost") {
+        step_cut = "append:sent";
+        elsewhere = [](Disk& disk) { disk.save("/a.txt", "other"); };
+        expected = "/a.txt: other\n";
+    }
+    {
+        Disk disk(first, channels);
+        disk.settle();
+        std::atomic<bool> cut = false;
+        disk.meta.hook = [&](std::string_view step) {
+            if (step != step_cut) return;
+            cut = true;
+            throw Error("cut");
+        };
+        disk.save("/a.txt", "version 2");
+        for (int i = 0; i < 1000 && !cut; ++i) std::this_thread::sleep_for(1ms);
+        REQUIRE(cut);
+        REQUIRE(disk.staged_files(first) == 0);  // only DATA has it now
+        if (!again.empty()) disk.save("/a.txt", again);
+        disk.end();
+    }
+    second.rebuild();
+    second.take_over();
+    {
+        Disk disk(second, channels);
+        elsewhere(disk);
+        disk.settle();
+    }
+    first.rebuild();
+    first.take_over();
+    const auto contents = [&](Disk& disk) {
+        const auto entries = disk.core->list({});
+        REQUIRE(entries);
+        std::string all;
+        for (const auto& entry : *entries) all += '/' + entry.name + ": " + disk.read('/' + entry.name) + '\n';
+        return all;
+    };
+    {
+        Disk disk(first, channels);
+        CHECK(contents(disk) == expected);
+        disk.settle();
+        CHECK(contents(disk) == expected);
+    }
+    second.rebuild();
+    Disk disk(second, channels);
+    CHECK(contents(disk) == expected);
+}
+
 TEST_CASE("write: a file opened again while another program closes it stays the same for everyone") {
     const Folder channels;
     Machine machine(channels);
