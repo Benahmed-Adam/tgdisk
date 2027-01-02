@@ -61,7 +61,8 @@ public:
     // All the handles of a file see the same contents. One opened for reading only keeps the generation it found, even if the
     // file is replaced or deleted in the meantime.
     Result<Handle> open(const TgPath& path, OpenMode mode);
-    Result<Handle> create(const TgPath& path);  // new file, open for writing
+    // New file, open for writing. `temporary`: Windows deletes it once closed, so it does not survive an unmount.
+    Result<Handle> create(const TgPath& path, bool temporary = false);
     Result<std::int64_t> inode(Handle handle);  // changes when the file replaces another one
     // Number of bytes read, less than `out.size()` only at the end of the file.
     Result<std::size_t> read(Handle handle, std::uint64_t offset, std::span<std::byte> out);
@@ -114,6 +115,7 @@ private:
     void complete(Node& node, std::uint64_t begin, std::uint64_t end);
     void keep_parts(Node& node, StagedFile parts);
     void finish(Node& node);
+    Status finish_at_unmount(Node& node);
     void detach(std::int64_t ino);
 
     // `index_mutex_` is held.

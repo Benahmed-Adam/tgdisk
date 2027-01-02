@@ -314,6 +314,24 @@ TEST_CASE("disk: files are copied, replaced, renamed and deleted with the Window
     CHECK((machine.get("/mapped.bin") == std::string(100'000, 'm')));
 }
 
+TEST_CASE("disk: a file still open at unmount is kept, unless Windows was to delete it") {
+    const Folder channels;
+    Machine machine(channels);
+    std::vector<HANDLE> open;
+    {
+        Disk disk(machine, channels, writing(machine));
+        for (const auto& [name, flags] : {std::pair{"recording.mkv", 0ul}, {"~$letter.docx", FILE_FLAG_DELETE_ON_CLOSE}}) {
+            open.push_back(CreateFileW(native(disk.path(name)).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, flags, nullptr));
+            DWORD written = 0;
+            REQUIRE(WriteFile(open.back(), "content", 7, &written, nullptr));
+        }
+    }
+    for (const auto file : open) CloseHandle(file);
+    Disk disk(machine, channels, writing(machine));
+    CHECK(names(disk.path("")) == std::vector<std::string>{"recording.mkv"});
+    CHECK(read_file(disk.path("recording.mkv")) == "content");
+}
+
 TEST_CASE("disk: several programs write at once") {
     const Folder channels;
     Machine machine(channels);

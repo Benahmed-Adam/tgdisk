@@ -261,6 +261,8 @@ Prefetching starts after three frames read in order. It requests 4 frames ahead,
 
 The disks mount even without a network. The tree and the cached frames stay readable, the rest gives a read error after 30 seconds. On stopping, tgdisk finishes local writes and unmounts, without waiting for uploads, which resume at the next start.
 
+A new file that a program still has open is then kept as if it had been closed, since nothing else holds what was written to it. If less was written than the size announced, as in the middle of a copy by Explorer, it is cut there and kept as `name (recovered).ext`. A file that Windows deletes once closed is not kept, and one that has a previous version is treated as after a sudden stop.
+
 The installer offers to start tgdisk when the user signs in, with a shortcut in the Startup folder. It opens the icon, which mounts the disks. A Windows service is ruled out, because it runs outside the session of the user.
 
 ## Icon and window

@@ -300,6 +300,34 @@ TEST_CASE("write: a file changed in part keeps the blocks it needs, whatever hap
     CHECK(verify(index, machine.data, true) == 0);
 }
 
+TEST_CASE("write: what programs wrote to the files they still have open at unmount is kept") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("before", "/old.txt");
+    const auto content = random_content(2 * frame);
+    {
+        Disk disk(machine, channels, 1h);
+        REQUIRE(disk.write(disk.create("/recording.mkv"), 0, content));
+        // Like Explorer, which asks for the whole size first: this copy is not finished, and must not look like it is.
+        const auto copy = disk.create("/copy.bin");
+        REQUIRE_FALSE(disk.core->resize(copy, 5 * frame));
+        REQUIRE(disk.write(copy, 0, content));
+        REQUIRE_FALSE(disk.core->resize(disk.create("/announced.bin"), frame));  // nothing written yet
+        REQUIRE(disk.write(*disk.core->create(Disk::path("/~$old.txt"), true), 0, "name of the user"));
+        REQUIRE(disk.write(disk.open("/old.txt"), 0, "AFTER!"));
+    }
+    {
+        Disk disk(machine, channels);
+        CHECK((disk.read("/recording.mkv") == content));
+        CHECK((disk.read("/copy (recovered).bin") == content));
+        CHECK(disk.read("/old.txt") == "before");
+        CHECK(disk.read("/old (recovered).txt") == "AFTER!");
+        disk.settle();
+    }
+    machine.rebuild();
+    CHECK(machine.tree() == "/copy (recovered).bin 2097152\n/old (recovered).txt 6\n/old.txt 6\n/recording.mkv 2097152\n");
+}
+
 TEST_CASE("write: folders, renames, replacements and deletions survive a rebuild") {
     const Folder channels;
     Machine machine(channels);
