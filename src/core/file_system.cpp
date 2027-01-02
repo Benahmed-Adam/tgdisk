@@ -693,6 +693,9 @@ Status FileSystemCore::rename(const TgPath& from, const TgPath& to, bool replace
                 if (next_generation) {
                     index_.move_staged(source->ino, target->ino);
                     index_.remove_unsent(source->ino);
+                    // The file keeps its identity, but takes the new name, whose case may differ.
+                    if (target->name != to.names.back())
+                        record(index_, "rename", to, std::format(R"(,"to":"{}")", to.str()), write_->writer);
                 } else if (unsent) {
                     if (target) index_.remove_unsent(target->ino);
                     index_.move_unsent(source->ino, to);

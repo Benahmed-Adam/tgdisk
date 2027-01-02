@@ -531,6 +531,28 @@ TEST_CASE("write: a file opened again while another program closes it stays the 
     disk.core->close(next);
 }
 
+TEST_CASE("write: a file that replaces another gives it the case of its name") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("old", "/LETTER.txt");
+    machine.put("old", "/Same.txt");
+    {
+        Disk disk(machine, channels, 300ms);  // the new contents are not sent yet when they replace the old ones
+        for (const auto* name : {"/letter.txt", "/Same.txt"}) {
+            disk.save("/new.tmp", "new");
+            REQUIRE_FALSE(disk.core->rename(Disk::path("/new.tmp"), Disk::path(name), true));
+        }
+        CHECK(disk.core->list({})->front().name == "letter.txt");
+        disk.settle();
+    }
+    CHECK(machine.tree() == "/letter.txt 3\n/Same.txt 3\n");
+    machine.rebuild();
+    CHECK(machine.tree() == "/letter.txt 3\n/Same.txt 3\n");
+    CHECK(machine.get("/letter.txt") == "new");
+    const auto records = Index(machine.index_file).published();
+    CHECK(std::ranges::count_if(records, [](const auto& record) { return record.find("rename") != record.npos; }) == 1);
+}
+
 TEST_CASE("write: cuts are tried again, without sending a block twice") {
     const Folder channels;
     Machine machine(channels);
