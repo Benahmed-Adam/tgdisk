@@ -187,9 +187,13 @@ int main(int argc, char** argv) {
     try {
         const auto file = config_file.empty() ? default_folders().config / "config.toml" : fs::path(config_file);
         const auto config = load_config(file);
-        fs::create_directories(config.data_dir);
+        fs::create_directories(config.data_dir / "disks");
+        make_private(config.data_dir / "disks");  // names of the user's files, and key of each disk
         // shortcut: a configuration error has no log yet; "tgdisk mount" detects it before starting the daemon.
-        spdlog::set_default_logger(spdlog::rotating_logger_mt("tgdiskd", utf8(config.data_dir / "tgdiskd.log"), 1 << 20, 1));
+        spdlog::file_event_handlers on_log;
+        on_log.after_open = [](const std::string& log, std::FILE*) { make_private(log); };  // it contains file names
+        spdlog::set_default_logger(
+            spdlog::rotating_logger_mt("tgdiskd", utf8(config.data_dir / "tgdiskd.log"), 1 << 20, 1, false, on_log));
         spdlog::set_pattern("%Y-%m-%d %H:%M:%S %l: %v");
         spdlog::set_level(spdlog::level::from_str(config.log_level));
         spdlog::flush_on(spdlog::level::info);

@@ -218,6 +218,7 @@ struct TelegramClient::Session {
     fs::path file_to_send(std::int64_t chat, const std::string& name, const std::string& content) const {
         const auto folder = cache / std::to_string(chat);
         fs::create_directories(folder);
+        make_private(folder);  // names of the user's files
         write_file(folder / name, content);
         return folder / name;
     }
@@ -485,7 +486,8 @@ void TelegramClient::open(const Ask& ask) {
     }
     fs::create_directories(folder_);
     make_private(folder_);  // the session gives access to the account
-    fs::create_directories(session_->cache);
+    fs::create_directories(session_->cache / "tdlib");
+    make_private(session_->cache / "tdlib");  // contents of the user's files
 
     // Without a message database, TDLib does not resume an interrupted upload behind our back. Without a chat database, it does
     // not answer with a channel description saved long ago.

@@ -27,6 +27,7 @@
 #include "folder.hpp"
 #include "meta/journal.hpp"
 #include "platform/platform.hpp"
+#include "rights.hpp"
 
 namespace fs = std::filesystem;
 namespace td_api = td::td_api;
@@ -443,6 +444,8 @@ TEST_CASE("Telegram: put, rebuild and get succeed despite the imposed waits") {
     }
     CHECK(server.failures.empty());
     CHECK(data.list().get().size() == 2);
+    // The journal and the downloads go through these folders of the cache, which may be anywhere.
+    for (const auto* name : {"-2", "tdlib"}) CHECK(only_for_user(folder.path / "cache" / name));
 
     rebuild(index_file, meta, data);
     Index index(index_file);

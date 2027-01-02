@@ -426,7 +426,8 @@ int main(int argc, char** argv) {
         context.config = load_config(context.config_file);
         const auto& config = context.config;
         spdlog::set_level(spdlog::level::from_str(config.log_level));
-        fs::create_directories(config.data_dir);
+        // The daemon does the same at each start: this folder may have been created by an older version.
+        if (const auto folder = config.data_dir / "disks"; fs::create_directories(folder)) make_private(folder);
 
         if (*disks) {
             list_disks(context);
