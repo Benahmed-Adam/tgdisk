@@ -194,8 +194,8 @@ BenchResult bench_file(Index& index, BlockStore& data, const TgPath& remote) {
     auto ahead = std::async(std::launch::async, [&] {
         while (!stop)
             for (const auto& block : file->blocks)
-                for (std::uint32_t first = 0; first < frame_count(block.data_size) && !stop; first += prefetch_group)
-                    read_frames(data, block, first, prefetch_group, Priority::prefetch);
+                for (std::uint32_t first = 0; first < frame_count(block.data_size) && !stop; first += largest_group)
+                    read_frames(data, block, first, largest_group, Priority::prefetch);
     });
     try {
         result.busy_seeks = jump();

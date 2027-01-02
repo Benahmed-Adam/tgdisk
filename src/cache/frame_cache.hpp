@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 
+#include "core/frames.hpp"
 #include "index/index.hpp"
 #include "transport/block_store.hpp"
 
@@ -68,6 +69,7 @@ private:
         std::uint64_t reader = 0;
         int waiters = 0;
         bool running = false;
+        bool alone = false;  // requested with others, which failed
         bool done = false;
         Frame frame = nullptr;
         std::exception_ptr error = nullptr;
@@ -101,6 +103,7 @@ private:
     bool storing_ = true;       // false when the drive is too full to keep a frame
     bool stopping_ = false;
     int prefetching_ = 0;
+    std::uint32_t group_size_ = largest_group;  // smaller when the network is slow
     std::map<Key, std::shared_ptr<Fetch>> fetches_;  // frames awaited or on their way
     std::vector<std::thread> threads_;
 };

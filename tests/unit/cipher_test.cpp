@@ -167,7 +167,9 @@ TEST_CASE("an encrypted disk gives back its files, and shows nothing of them") {
     for (const auto& folder : {channels.path / "data", channels.path / "meta"})
         for (const auto& file : files(folder)) {
             const auto stored = read_file(file);
-            for (const auto* text : {"AAAAAAAA", "secret name", "other", "publish", "TGFB"}) CHECK(stored.find(text) == std::string::npos);
+            for (const auto* text : {"AAAAAAAA", "secret name", "other", "publish"}) CHECK(stored.find(text) == std::string::npos);
+            // Ends a readable block. Anywhere else, chance alone puts these 4 bytes there once in a while.
+            CHECK(stored.find("TGFB", stored.size() - std::min<std::size_t>(stored.size(), 200)) == std::string::npos);
             if (folder.filename() != "data") continue;
             CHECK(utf8(file.filename()).ends_with(".bin"));
             for (std::size_t i = 0; i + 16 <= stored.size(); i += 16, ++count) groups.insert(stored.substr(i, 16));
@@ -226,6 +228,12 @@ TEST_CASE("a block sent again after an interruption shows nothing more") {
         block.message_id = computer.data->put(uid, path).get();
         block.frame_hashes = read_hashes(*computer.data, block, {}, 0, Priority::interactive);
         CHECK(block.frame_hashes == hashes);
+        for (const std::uint32_t first : {0, 1}) {
+            block.frame_hashes.clear();
+            CHECK(std::ranges::equal(read_to_end(*computer.data, block, {}, 0, first, Priority::interactive),
+                                     view(content).subspan(first * frame)));
+            CHECK(block.frame_hashes == hashes);
+        }
         CHECK(std::ranges::equal(read_frames(*computer.data, block, 0, 2, Priority::interactive), view(content)));
         CHECK(std::ranges::equal(read_frames(*computer.data, block, 1, 1, Priority::interactive), view(content).subspan(frame)));
         stored.push_back(read_file(files(channels.path / "data").back()));

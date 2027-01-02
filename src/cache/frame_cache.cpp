@@ -225,7 +225,8 @@ std::uint64_t FrameCache::used() {
     return used_;
 }
 
-// Next frames to download in one request: a single one if an application is waiting for it, otherwise several in a row.
+// Next frames to download in one request. If an application is waiting for the first one: the others too in a small block, whose
+// file is most often read whole, or else that one alone. Otherwise, those of the same block requested after it.
 FrameCache::Group FrameCache::next() {
     std::shared_ptr<Fetch> first;
     for (const auto& [key, fetch] : fetches_) {
@@ -236,9 +237,17 @@ FrameCache::Group FrameCache::next() {
     }
     if (!first) return {};
     Group group{first};
-    while (first->priority == Priority::prefetch && group.size() < prefetch_group) {
-        const auto found = fetches_.find({first->key.uid, first->key.index + static_cast<std::uint32_t>(group.size())});
-        if (found == fetches_.end() || found->second->running || found->second->priority != Priority::prefetch) break;
+    const auto count = frame_count(first->block->ref.data_size);
+    const bool urgent = first->priority != Priority::prefetch;
+    const bool whole = urgent && storing_ && !first->alone && count <= largest_group;
+    while ((whole || !urgent) && group.size() < group_size_) {
+        const Key key{first->key.uid, first->key.index + static_cast<std::uint32_t>(group.size())};
+        auto found = fetches_.find(key);
+        if (found == fetches_.end() && whole && key.index < count && !contains(key))
+            found = fetches_.emplace(key, std::make_shared<Fetch>(Fetch{key, first->block, Priority::prefetch, ++order_})).first;
+        if (found == fetches_.end() || found->second->running || found->second->alone ||
+            (!urgent && found->second->priority != Priority::prefetch))
+            break;
         group.push_back(found->second);
     }
     for (const auto& fetch : group) fetch->running = true;
@@ -257,19 +266,29 @@ void FrameCache::work() {
         if (priority == Priority::prefetch) ++prefetching_;
         lock.unlock();
 
+        const auto start = std::chrono::steady_clock::now();
         Bytes bytes;
         std::exception_ptr error;
         try {
-            if (ref.frame_hashes.empty()) {
-                ref.frame_hashes = read_hashes(data_, ref, block->file_id, block->index, priority);
-                learned_(ref.uid, ref.frame_hashes);
+            const auto first = group.front()->key.index, count = static_cast<std::uint32_t>(group.size());
+            const bool unknown = ref.frame_hashes.empty();
+            if (unknown && first + count == frame_count(ref.data_size)) {
+                bytes = read_to_end(data_, ref, block->file_id, block->index, first, priority);
+            } else {
+                if (unknown) ref.frame_hashes = read_hashes(data_, ref, block->file_id, block->index, priority);
+                bytes = read_frames(data_, ref, first, count, priority);
             }
-            bytes = read_frames(data_, ref, group.front()->key.index, static_cast<std::uint32_t>(group.size()), priority);
+            if (unknown) learned_(ref.uid, ref.frame_hashes);
         } catch (...) {
             error = std::current_exception();
         }
 
+        const auto taken = std::chrono::steady_clock::now() - start;
+
         lock.lock();
+        // An application gives up after `timeout`: what it waits for must arrive well before.
+        if (!error && taken > options_.timeout / 3) group_size_ = std::max(1u, static_cast<std::uint32_t>(group.size()) / 2);
+        else if (!error && taken < options_.timeout / 10) group_size_ = std::min(largest_group, group_size_ * 2);
         if (block->ref.frame_hashes.empty()) block->ref.frame_hashes = std::move(ref.frame_hashes);
         if (priority == Priority::prefetch) --prefetching_;
         for (std::size_t i = 0; i < group.size(); ++i) {
@@ -277,6 +296,7 @@ void FrameCache::work() {
             if (error && group.size() > 1 && fetch.waiters > 0) {
                 // The fault may come from another frame of the group: this one goes again alone.
                 fetch.running = false;
+                fetch.alone = true;
                 fetch.priority = Priority::interactive;
                 continue;
             }
