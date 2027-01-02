@@ -129,6 +129,26 @@ std::uint64_t LocalFile::size() const {
     return static_cast<std::uint64_t>(size.QuadPart);
 }
 
+std::optional<std::uint64_t> LocalFile::written() const {
+    const auto whole = size();
+    if (whole <= 4096) {
+        // NTFS keeps a tiny file in its own table, and then counts all of it as written.
+        Bytes content(static_cast<std::size_t>(whole));
+        read(0, content);
+        if (std::ranges::all_of(content, [](std::byte byte) { return byte == std::byte{}; })) return 0;
+    }
+    FILE_REGION_INPUT asked{0, static_cast<LONGLONG>(whole), FILE_REGION_USAGE_VALID_CACHED_DATA};
+    struct {
+        FILE_REGION_OUTPUT regions;
+        FILE_REGION_INFO second;  // what was never written
+    } answer{};
+    DWORD count = 0;
+    if (!DeviceIoControl(native(handle_), FSCTL_QUERY_FILE_REGIONS, &asked, sizeof(asked), &answer, sizeof(answer), &count, nullptr))
+        return std::nullopt;
+    const auto& first = answer.regions.Region[0];
+    return first.Usage == FILE_REGION_USAGE_VALID_CACHED_DATA ? static_cast<std::uint64_t>(first.Length) : 0;
+}
+
 Id machine_id(const fs::path& data_dir) {
     const auto file = data_dir / "machine_id";
     if (!fs::exists(file)) write_file(file, hex(random_id()));

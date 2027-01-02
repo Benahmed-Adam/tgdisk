@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -54,6 +55,8 @@ public:
     void make_sparse();  // parts never written then take no room, if the drive allows it
     void flush();  // the contents then survive a power cut
     std::uint64_t size() const;
+    // Where the contents written so far end: the size may have been announced before them. Nothing if the drive does not tell.
+    std::optional<std::uint64_t> written() const;
 
 private:
     std::intptr_t handle_ = -1;  // INVALID_HANDLE_VALUE
