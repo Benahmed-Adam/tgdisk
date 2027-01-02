@@ -105,6 +105,7 @@ FileSystemCore::~FileSystemCore() {
 // After a stop, sudden or not. Nothing complete is ever deleted.
 void FileSystemCore::recover() {
     const auto staging = write_->staging();
+    set_aside_nameless(index_, staging);
     fs::remove_all(write_->folder / "upload");
     fs::create_directories(write_->folder / "upload");
     fs::create_directories(staging);

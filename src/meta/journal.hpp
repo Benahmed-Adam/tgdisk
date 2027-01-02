@@ -38,6 +38,10 @@ std::int64_t catch_up(Index& index, std::mutex& mutex, MetaLog& meta, std::size_
 // removed, and a rebuild does without it if it is damaged.
 void add_checkpoint(Index& index, std::mutex& mutex, MetaLog& meta);
 
+// To call before adding anything to an index. If it knows nothing, the one that gave their names to the files waiting in
+// `staging` was lost: they are put aside, otherwise the next mount would delete them as leftovers.
+void set_aside_nameless(Index& index, const std::filesystem::path& staging);
+
 // Replaces the index with the one META describes, and reports the blocks missing or orphaned on DATA. Files not sent yet, in
 // the "staging" folder next to the index, are kept.
 void rebuild(const std::filesystem::path& index_file, MetaLog& meta, BlockStore& data);
