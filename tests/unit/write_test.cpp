@@ -328,6 +328,22 @@ TEST_CASE("write: what programs wrote to the files they still have open at unmou
     CHECK(machine.tree() == "/copy (recovered).bin 2097152\n/old (recovered).txt 6\n/old.txt 6\n/recording.mkv 2097152\n");
 }
 
+TEST_CASE("write: a file closed while the index cannot be written is kept") {
+    const Folder channels;
+    Machine machine(channels);
+    const auto sql = [&](const char* text) { execute(open_database(machine.index_file).get(), text); };
+    {
+        Disk disk(machine, channels, 1h);
+        const auto handle = disk.create("/letter.txt");
+        REQUIRE(disk.write(handle, 0, "Dear"));
+        sql("CREATE TRIGGER full BEFORE UPDATE ON staged BEGIN SELECT RAISE(ABORT, 'the drive is full'); END");
+        disk.core->close(handle);
+    }
+    sql("DROP TRIGGER full");
+    Disk disk(machine, channels);
+    CHECK(disk.read("/letter.txt") == "Dear");
+}
+
 TEST_CASE("write: folders, renames, replacements and deletions survive a rebuild") {
     const Folder channels;
     Machine machine(channels);
@@ -971,9 +987,20 @@ void crash_child(const fs::path& channels_folder, const fs::path& folder, const 
                         WriteOptions{folder, writer, 1ull << 40, 1, 0ms, 0ms, limit});
     core.start(meta);
 
+    // These three stay open until the end. Explorer announces the size of a copy before its contents.
+    write(core, *core.create(path("/~$doc.txt"), true), 0, "deleted by Windows once closed");
+    const auto recording = *core.create(path("/recording.bin"));
+    write(core, recording, 0, std::string(frame, 'R'));
+    write(core, recording, frame, std::string(10, 'R'));
+    finished("R");
+    const auto copy = *core.create(path("/copy.bin"));
+    core.resize(copy, 3 * frame);
+    step();
+    write(core, copy, 0, std::string(frame, 'C'));
+    finished("C");
     const auto fresh = *core.create(path("/new.bin"));
-    write(core, fresh, 0, std::string(frame, 'n'));
-    write(core, fresh, frame, std::string(10, 'n'));
+    write(core, fresh, 0, std::string(frame, 'N'));
+    write(core, fresh, frame, std::string(10, 'N'));
     core.close(fresh);
     finished("N");
     const auto old = *core.open(path("/old.bin"), OpenMode::write);
@@ -994,7 +1021,7 @@ void crash_child(const fs::path& channels_folder, const fs::path& folder, const 
     finished("M");
     for (int i = 0; i < 500; ++i, std::this_thread::sleep_for(10ms)) {
         const auto waiting = core.waiting();
-        if (waiting.files == 0 && waiting.operations == 0) break;
+        if (waiting.files == 3 && waiting.operations == 0) break;
     }
     finished("S");
     TerminateProcess(GetCurrentProcess(), 0);
@@ -1043,7 +1070,17 @@ bool crash(int last_step, int delay_us) {
         auto changed = old;
         changed.replace(3, 2, "XX").replace(frame, 2, "YY");
 
-        if (has('N') || exists("/new.bin")) CHECK((disk.read("/new.bin") == std::string(frame + 10, 'n')));
+        // A file still open keeps all that was written to it, and does not look finished if it is not.
+        const auto written = [&](char what, std::string_view name, std::size_t size) {
+            if (!has(what) && !exists(name)) return;
+            const auto kept = disk.read(name);
+            CHECK((kept == std::string(kept.size(), what) && (kept.size() == size || !has(what))));
+        };
+        written('R', "/recording.bin", frame + 10);
+        written('C', "/copy (recovered).bin", frame);
+        written('N', "/new.bin", frame + 10);
+        CHECK_FALSE(exists("/copy.bin"));
+        CHECK_FALSE(exists("/~$doc.txt"));
         const auto now = disk.read("/old.bin");
         CHECK((now == changed || (!has('O') && now == old)));
         if (exists("/old (recovered).bin")) {

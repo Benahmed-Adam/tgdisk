@@ -38,6 +38,9 @@ auto guard(Work work) -> decltype(work()) {
     }
 }
 
+// Ends the name of the staged files that Windows would have deleted, which recover() therefore does not keep.
+constexpr std::string_view temporary_suffix = ".tmp";
+
 // Whether a file has another version than the one being written.
 bool has_older(Index& index, std::int64_t ino) { return index.sent(ino) || index.staged(ino).size() > 1; }
 
@@ -124,7 +127,7 @@ Status FileSystemCore::finish_at_unmount(Node& node) {
     return std::nullopt;
 }
 
-// After a stop, sudden or not. Nothing complete is ever deleted.
+// After a stop, sudden or not. What programs wrote is never deleted, whether they closed the file or not.
 void FileSystemCore::recover() {
     const auto staging = write_->staging();
     set_aside_nameless(index_, staging);
@@ -143,18 +146,31 @@ void FileSystemCore::recover() {
             write_->limit->used += row.staged_bytes(0, row.size);
             continue;
         }
+        std::optional<std::uint64_t> written;
+        try {
+            written = LocalFile(file, false).written();
+        } catch (const std::system_error&) {
+            // Missing, or held by another program.
+        }
         auto copy = row;
         copy.complete = true;
-        copy.size = size;
         copy.base_size = std::min(row.base_size, size);
+        copy.size = std::max(copy.base_size, written.value_or(size));
         copy.ready_ns = 0;
-        const auto room = copy.staged_bytes(0, size);  // nothing if no program had the time to write
+        const auto room = copy.staged_bytes(0, copy.size);  // nothing if no program had the time to write
         index_.transaction([&] {
             const bool older = has_older(index_, row.ino);
-            if (older && !row.complete && room > 0) {
-                // The previous version comes back, next to what was being written.
-                const auto kept = index_.free_path(path, true);
-                copy.ino = index_.add_unsent(kept, random_id(), row.mtime_ns);
+            if (!row.complete && room > 0 && (older || !row.file.ends_with(temporary_suffix))) {
+                auto kept = path;
+                if (older) {
+                    // The previous version comes back, next to what was being written.
+                    kept = index_.free_path(path, true);
+                    copy.ino = index_.add_unsent(kept, random_id(), row.mtime_ns);
+                } else if (written != size) {
+                    // A copy that was not finished must not look like it is, as in finish_at_unmount().
+                    kept = index_.free_path(path, true);
+                    index_.move_unsent(row.ino, kept);
+                }
                 index_.update_staged(copy);
                 write_->limit->used += room;
                 spdlog::warn("{} was being written during the stop: kept as {}", path.str(), kept.str());
@@ -165,9 +181,11 @@ void FileSystemCore::recover() {
             if (row.complete) {
                 spdlog::error("{}: its contents are missing from {}", path.str(), utf8(staging));
             } else {
-                spdlog::warn("{}: interrupted copy deleted", path.str());
+                spdlog::warn("{} was open during the stop, with nothing to keep", path.str());
             }
         });
+        std::error_code ignored;
+        fs::resize_file(file, copy.size, ignored);  // gives back the room that was only announced
     }
     std::set<std::string> known;
     for (const auto& row : index_.staged()) known.insert(row.file);
@@ -340,7 +358,7 @@ Result<Handle> FileSystemCore::create(const TgPath& path, bool temporary) {
         if (const auto error = check_parent(path)) return *error;
         if (index_.exists(path)) return Errc::exists;
         const auto node = std::make_shared<Node>();
-        node->parts.file = hex(random_id()) + ".bin";
+        node->parts.file = hex(random_id()).append(temporary ? temporary_suffix : ".bin");
         const auto file = write_->staging() / node->parts.file;
         node->local = LocalFile(file, true);
         node->mtime_ns = now_ns();

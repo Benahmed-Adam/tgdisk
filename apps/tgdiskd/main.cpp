@@ -17,6 +17,8 @@
 #include "transport/telegram_store.hpp"
 #include "vfs/mount.hpp"
 
+#include <windows.h>
+
 namespace fs = std::filesystem;
 using namespace tgdisk;
 
@@ -191,6 +193,8 @@ int main(int argc, char** argv) {
         spdlog::set_pattern("%Y-%m-%d %H:%M:%S %l: %v");
         spdlog::set_level(spdlog::level::from_str(config.log_level));
         spdlog::flush_on(spdlog::level::info);
+        // When Windows shuts down, it then ends the programs first: what they close on the way is still recorded.
+        SetProcessShutdownParameters(0x100, 0);
         run(config, file, local_store);
         return 0;
     } catch (const std::exception& error) {
