@@ -21,7 +21,6 @@ constexpr UINT16 allocation_unit = 4096;
 constexpr ULONG threads = 32;
 
 struct Node {
-    TgPath path;
     Entry entry;              // as of the opening
     Handle handle = 0;        // files
     PVOID listing = nullptr;  // folders
@@ -251,14 +250,14 @@ private:
     static NTSTATUS open(FSP_FILE_SYSTEM* disk, PWSTR name, UINT32, UINT32 access, PVOID* context, FSP_FSCTL_FILE_INFO* info) {
         return guard([&] {
             auto& core = self(disk).core_;
-            auto path = to_path(name);
+            const auto path = to_path(name);
             const auto entry = core.stat(path);
             if (!entry) return self(disk).missing(path, entry.error());
-            auto node = std::make_unique<Node>(Node{std::move(path), *entry});
+            auto node = std::make_unique<Node>(Node{*entry});
             if (!entry->directory) {
                 const bool write = (access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
                 const bool contents = (access & (FILE_READ_DATA | FILE_EXECUTE)) != 0;
-                const auto handle = core.open(node->path, write ? OpenMode::write : OpenMode::read, contents);
+                const auto handle = core.open(path, write ? OpenMode::write : OpenMode::read, contents);
                 if (!handle) return to_status(handle.error());
                 node->handle = *handle;
             }
@@ -274,7 +273,7 @@ private:
                            PVOID* context, FSP_FSCTL_FILE_INFO* info) {
         return guard([&] {
             auto& core = self(disk).core_;
-            auto path = to_path(name);
+            const auto path = to_path(name);
             Handle handle = 0;
             if (options & FILE_DIRECTORY_FILE) {
                 if (const auto error = core.make_folder(path)) return self(disk).missing(path, *error);
@@ -288,7 +287,7 @@ private:
                 core.close(handle);
                 return to_status(entry.error());
             }
-            auto node = std::make_unique<Node>(Node{std::move(path), *entry, handle});
+            auto node = std::make_unique<Node>(Node{*entry, handle});
             describe(node->entry, *info);
             self(disk).give_name(node->entry.ino, info);
             *context = node.release();
@@ -364,15 +363,14 @@ private:
         });
     }
 
-    static NTSTATUS rename(FSP_FILE_SYSTEM* disk, PVOID context, PWSTR from, PWSTR to, BOOLEAN replace) {
+    static NTSTATUS rename(FSP_FILE_SYSTEM* disk, PVOID, PWSTR from, PWSTR to, BOOLEAN replace) {
         return guard([&] {
-            auto target = to_path(to);
+            const auto target = to_path(to);
             if (const auto error = self(disk).core_.rename(to_path(from), target, replace)) {
                 // As on any Windows disk, a folder is never replaced.
                 if (*error == Errc::exists && replace) return STATUS_ACCESS_DENIED;
                 return self(disk).missing(target, *error);
             }
-            static_cast<Node*>(context)->path = std::move(target);
             return STATUS_SUCCESS;
         });
     }
@@ -422,7 +420,10 @@ private:
     }
 
     NTSTATUS fill(Node& node) {
-        const auto entries = core_.list(node.path);
+        // Found by its identifier: the folder, or one above it, may have been renamed since it was opened.
+        const auto path = core_.path(node.entry.ino);
+        if (!path) return to_status(path.error());
+        const auto entries = core_.list(*path);
         if (!entries) return to_status(entries.error());
         NTSTATUS status = STATUS_SUCCESS;
         const auto add = [&](const std::wstring& name, const Entry& entry) {
@@ -434,7 +435,7 @@ private:
             std::memcpy(line.FileNameBuf, name.data(), bytes);
             return FspFileSystemFillDirectoryBuffer(&node.listing, &line, &status) != 0;
         };
-        if (!node.path.names.empty() && (!add(L".", node.entry) || !add(L"..", node.entry))) return status;
+        if (!path->names.empty() && (!add(L".", node.entry) || !add(L"..", node.entry))) return status;
         for (const auto& entry : *entries)
             if (!add(std::filesystem::path(entry.name).wstring(), entry)) return status;
         return STATUS_SUCCESS;
