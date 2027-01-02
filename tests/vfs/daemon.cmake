@@ -13,6 +13,8 @@ file(REMOVE_RECURSE "${WORK}")
 file(WRITE "${WORK}/config.toml"
      "data_dir = \"${WORK}/dåta\"\ncache_dir = \"${WORK}/cache\"\n")
 file(WRITE "${WORK}/café.txt" "welcome")
+file(TO_NATIVE_PATH "${WORK}" native)
+execute_process(COMMAND icacls "${native}" /grant "*S-1-5-11:(OI)(CI)(RX)" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
 
 # A failure must not leave the disk mounted.
 macro(stop message)
@@ -79,6 +81,16 @@ foreach(pass 1 2)
   endif()
   # The lock is given back as soon as unmount ends.
   tgdisk(0 put --disk Main "${WORK}/café.txt" "/after-${pass}.txt")
+endforeach()
+
+# Every account of the computer can read the working folder, but not what tgdisk writes there.
+foreach(name disks/Main/index.db disks/Second/key tgdiskd.log)
+  file(TO_NATIVE_PATH "${WORK}/dåta/${name}" native)
+  execute_process(COMMAND icacls "${native}" /findsid *S-1-5-11 OUTPUT_VARIABLE found RESULT_VARIABLE code)
+  get_filename_component(name ${name} NAME)
+  if(NOT code EQUAL 0 OR found MATCHES "${name}")
+    stop("every account can read ${name}, or its rights are unknown (${code})")
+  endif()
 endforeach()
 
 # Writing: the copy is finished at once, then sent in the background.

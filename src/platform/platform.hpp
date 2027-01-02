@@ -65,7 +65,7 @@ private:
 // Identifier of this machine in the journals, created on first use. Outside the indexes, to survive a rebuild.
 Id machine_id(const std::filesystem::path& data_dir);
 
-// Reserves a folder, and what it contains, for the current user.
+// Reserves a file, or a folder and what it contains, for the current user.
 void make_private(const std::filesystem::path& folder);
 
 // Encrypts a secret so that only this Windows user can read it, on this computer. Both throw std::system_error.

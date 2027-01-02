@@ -5,10 +5,9 @@
 #include "core/types.hpp"
 #include "folder.hpp"
 #include "platform/platform.hpp"
+#include "rights.hpp"
 
 #include <windows.h>
-
-#include <aclapi.h>
 
 using namespace tgdisk;
 
@@ -159,20 +158,5 @@ TEST_CASE("a private folder is only accessible to the user") {
     make_private(folder.path);
     write_file(folder.path / "after", "x");
     CHECK(read_file(folder.path / "before") == "x");
-    alignas(TOKEN_USER) std::byte user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    DWORD size = 0;
-    REQUIRE(GetTokenInformation(GetCurrentProcessToken(), TokenUser, user, sizeof(user), &size));
-    for (const auto& file : {folder.path, folder.path / "before", folder.path / "after"}) {
-        PACL acl = nullptr;
-        PSECURITY_DESCRIPTOR descriptor = nullptr;
-        REQUIRE(GetNamedSecurityInfoW(file.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl,
-                                      nullptr, &descriptor) == ERROR_SUCCESS);
-        CHECK(acl->AceCount > 0);
-        for (DWORD i = 0; i < acl->AceCount; ++i) {
-            ACCESS_ALLOWED_ACE* ace = nullptr;
-            REQUIRE(GetAce(acl, i, reinterpret_cast<void**>(&ace)));
-            CHECK(EqualSid(&ace->SidStart, reinterpret_cast<TOKEN_USER*>(user)->User.Sid));
-        }
-        LocalFree(descriptor);
-    }
+    for (const auto& file : {folder.path, folder.path / "before", folder.path / "after"}) CHECK(only_for_user(file));
 }

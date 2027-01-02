@@ -302,6 +302,8 @@ A disk that is not encrypted does not protect the confidentiality of files. Tele
 
 The session folder gives access to the Telegram account. Its permissions reserve it for the user, it stays out of the Git repository and never appears in the logs.
 
+The folder of each disk, the cache and the log of the daemon are reserved for the user too, even when `data_dir` and `cache_dir` are moved to a place every account of the computer can read. tgdisk does not change the rights of `data_dir` and `cache_dir` themselves, which may hold something else.
+
 Hashes detect accidental corruption. On a disk that is not encrypted, they do not prevent a person who controls the channel from replacing a block and its journal.
 
 ### Encrypted disks
