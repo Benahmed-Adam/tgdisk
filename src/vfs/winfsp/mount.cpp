@@ -353,7 +353,7 @@ private:
         if (mtime == 0) return self(disk).refresh(node, info);
         const auto ino = node.entry.directory ? Result(node.entry.ino) : core.inode(node.handle);
         const auto time = from_filetime(static_cast<std::int64_t>(mtime));
-        return self(disk).answer(ino ? core.set_mtime(*ino, time) : Status(ino.error()), context, info);
+        return self(disk).answer(ino ? core.set_mtime(*ino, time, node.handle) : Status(ino.error()), context, info);
     }
 
     static NTSTATUS can_delete(FSP_FILE_SYSTEM* disk, PVOID, PWSTR name) {

@@ -396,6 +396,33 @@ TEST_CASE("disk: very old and very late dates stay as close as possible") {
     CHECK(mtime_ns(disk.path("a.txt")) == before);
 }
 
+TEST_CASE("disk: a date chosen by a program stays when it writes afterwards") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("original", "/old.txt");
+    Disk disk(machine, channels, writing(machine));
+    disk.core.start(disk.meta);
+    const ULARGE_INTEGER chosen{.QuadPart = 126'000'000'000'000'000};  // in 2000
+    const FILETIME date{chosen.LowPart, chosen.HighPart};
+    const auto write = [&](const char* name, bool dated) {
+        const auto file = CreateFileW(native(disk.path(name)).c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
+        REQUIRE(file != INVALID_HANDLE_VALUE);
+        if (dated) CHECK(SetFileTime(file, nullptr, nullptr, &date));
+        DWORD count = 0;
+        CHECK(WriteFile(file, "written", 7, &count, nullptr));
+        CHECK(SetEndOfFile(file));
+        CloseHandle(file);
+        return mtime_ns(disk.path(name)) == from_filetime(126'000'000'000'000'000);
+    };
+    for (const auto* name : {"old.txt", "new.txt"}) {
+        CHECK(write(name, true));
+        settle(disk);
+        CHECK(mtime_ns(disk.path(name)) == from_filetime(126'000'000'000'000'000));
+        CHECK(read_file(disk.path(name)) == "written");
+        CHECK_FALSE(write(name, false));
+    }
+}
+
 TEST_CASE("disk: a file whose local copy has disappeared can still be deleted, renamed or saved again") {
     const Folder channels;
     Machine machine(channels);
