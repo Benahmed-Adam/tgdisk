@@ -3,6 +3,8 @@
 
 #include "core/path.hpp"
 #include "core/types.hpp"
+#include "folder.hpp"
+#include "index/index.hpp"
 
 using namespace tgdisk;
 
@@ -30,6 +32,30 @@ TEST_CASE("ordinary names are accepted") {
 TEST_CASE("length limit of a name, in UTF-16 units like Windows") {
     CHECK_NOTHROW(TgPath::parse(std::string(255, 'a')));
     CHECK_THROWS_AS(TgPath::parse(std::string(256, 'a')), Error);
+}
+
+TEST_CASE("a recovered copy of a file with a long name has a name that Windows accepts") {
+    const auto repeat = [](std::string_view text, int times) {
+        std::string out;
+        while (times-- > 0) out += text;
+        return out;
+    };
+    const Folder folder;
+    Index index(folder.path / "index.db");
+    const auto recovered = [&](const std::string& name) {
+        const auto path = index.free_path(TgPath::parse(name), true);
+        CHECK_NOTHROW(TgPath::parse(path.str()));
+        index.add_unsent(path, random_id(), 0);
+        return path.names.back();
+    };
+    CHECK(recovered("letter.txt") == "letter (recovered).txt");
+    CHECK(recovered(repeat("a", 251) + ".txt") == repeat("a", 239) + " (recovered).txt");
+    CHECK(recovered(repeat("a", 251) + ".txt") == repeat("a", 237) + " (recovered 2).txt");
+    CHECK(recovered(repeat("é", 251) + ".txt") == repeat("é", 239) + " (recovered).txt");
+    CHECK(recovered(repeat("😀", 125) + ".txt") == repeat("😀", 119) + " (recovered).txt");  // 2 units each
+    CHECK(recovered("a." + repeat("b", 253)) == "a." + repeat("b", 241) + " (recovered)");
+    const auto longest = TgPath::parse(repeat("c", 255));
+    CHECK(index.free_path(longest, false).str() == longest.str());  // nothing to add
 }
 
 TEST_CASE("name comparison") {
