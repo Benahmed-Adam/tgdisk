@@ -143,12 +143,14 @@ void get_file(Index& index, BlockStore& data, const TgPath& remote, const fs::pa
         out.close();
         check(out, partial);
         if (written != file->size) throw Error(std::format("{}: inconsistent size", remote.str()));
-        fs::rename(partial, local);
     } catch (...) {
         std::error_code ignored;
         fs::remove(partial, ignored);
         throw;
     }
+    // Once complete, the download is kept: it may have taken hours.
+    if (!rename_if_free(partial, local))
+        throw Error(std::format("{} was created during the download, which is kept as {}", utf8(local), utf8(partial)));
 }
 
 BenchResult bench_file(Index& index, BlockStore& data, const TgPath& remote) {

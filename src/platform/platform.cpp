@@ -294,4 +294,11 @@ void write_file(const fs::path& file, std::string_view content, bool durable) {
     fs::rename(temporary, file);
 }
 
+bool rename_if_free(const fs::path& from, const fs::path& to) {
+    if (MoveFileExW(from.c_str(), to.c_str(), 0)) return true;
+    const auto code = GetLastError();
+    if (code == ERROR_ALREADY_EXISTS) return false;
+    throw std::system_error(static_cast<int>(code), std::system_category(), std::format("renaming {}", utf8(from)));
+}
+
 }  // namespace tgdisk

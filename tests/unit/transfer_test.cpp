@@ -355,6 +355,18 @@ TEST_CASE("name conflicts and existing local files") {
     CHECK(read_file(local) == "to keep");
 }
 
+TEST_CASE("a file created during a download is not replaced") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("sent", "/a.txt");
+    machine.data.hook = [&](std::string_view operation) {
+        if (operation == "read") write_file(machine.folder.path / "copy", "created meanwhile");
+    };
+    CHECK_THROWS_AS(machine.get("/a.txt"), Error);
+    CHECK(read_file(machine.folder.path / "copy") == "created meanwhile");
+    CHECK(read_file(machine.folder.path / "copy.tgdisk-part") == "sent");
+}
+
 TEST_CASE("an index written by version 1 is updated with its contents") {
     const Folder folder;
     const auto file = folder.path / "index.db";
