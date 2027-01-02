@@ -4,6 +4,7 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <fstream>
 #include <future>
 
 #include "core/frames.hpp"
@@ -351,4 +352,20 @@ TEST_CASE("disk: with no room on the drive, everything stays readable and nothin
     CHECK(cached(machine) == 0);
     CHECK(disk.network.count(Priority::prefetch) == 0);
     CHECK(disk.network.count(Priority::interactive) == 10);
+}
+
+TEST_CASE("disk: one that cannot open leaves the connection to the others") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("content", "/a.txt");
+    Index index(machine.index_file);
+    Network network(channels.path / "data");
+    fs::create_directories(machine.folder.path / "upload");
+    const std::ofstream held(machine.folder.path / "upload" / "leftover");  // Windows refuses to delete an open file
+    const auto open = [&] {
+        FileSystemCore(index, network, {machine.folder.path / "frames", 1ull << 30, 0}, 32,
+                       WriteOptions{.folder = machine.folder.path, .writer = machine.writer});
+    };
+    CHECK_THROWS_AS(open(), fs::filesystem_error);
+    CHECK_FALSE(network.closed);
 }

@@ -42,12 +42,15 @@ FrameCache::FrameCache(BlockStore& data, CacheOptions options, Learned learned)
 }
 
 FrameCache::~FrameCache() {
+    bool reading = false;
     {
         const std::lock_guard lock(mutex_);
         stopping_ = true;
+        reading = !fetches_.empty();
     }
     work_.notify_all();
-    data_.close();
+    // The disks share one connection: a disk that could not open reads nothing, and must leave it to the others.
+    if (reading) data_.close();
     for (auto& thread : threads_) thread.join();
 }
 
