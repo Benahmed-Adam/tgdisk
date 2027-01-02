@@ -212,14 +212,17 @@ std::string read_line(bool secret) {
     std::string line;
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     DWORD mode = 0;
-    if (secret && GetConsoleMode(input, &mode)) {
+    // std::cin would receive accented letters in an older encoding than UTF-8.
+    if (GetConsoleMode(input, &mode)) {
         wchar_t buffer[1024];
         DWORD length = 0;
-        SetConsoleMode(input, mode & ~static_cast<DWORD>(ENABLE_ECHO_INPUT));
+        if (secret) SetConsoleMode(input, mode & ~static_cast<DWORD>(ENABLE_ECHO_INPUT));
         const BOOL done = ReadConsoleW(input, buffer, static_cast<DWORD>(std::size(buffer)), &length, nullptr);
-        SetConsoleMode(input, mode);
-        std::cerr << '\n';
-        if (!done || length == 0) throw Error("input interrupted");
+        if (secret) {
+            SetConsoleMode(input, mode);
+            std::cerr << '\n';
+        }
+        if (!done || length == 0 || buffer[0] == 0x1A) throw Error("input interrupted");  // 0x1A: Ctrl+Z
         line = utf8(std::wstring(buffer, length));  // fs::path converts to UTF-8
         line.erase(line.find_last_not_of("\r\n") + 1);
         return line;

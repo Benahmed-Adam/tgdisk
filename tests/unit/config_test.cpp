@@ -123,6 +123,36 @@ TEST_CASE("a second process is refused") {
     CHECK_NOTHROW(ProcessLock(file));
 }
 
+TEST_CASE("a line typed in a console keeps its accents") {
+    const bool secret = GENERATE(false, true);
+    AllocConsole();  // fails if there is one already, which is fine
+    FILE* stream = nullptr;
+    REQUIRE(freopen_s(&stream, "CONIN$", "r", stdin) == 0);
+    const auto keyboard = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                      OPEN_EXISTING, 0, nullptr);
+    REQUIRE(keyboard != INVALID_HANDLE_VALUE);
+    DWORD mode = 0;
+    REQUIRE(GetConsoleMode(keyboard, &mode));
+    SetConsoleMode(keyboard, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+    FlushConsoleInputBuffer(keyboard);
+    const auto type = [&](std::wstring_view text) {
+        for (const auto letter : text) {
+            INPUT_RECORD key{.EventType = KEY_EVENT};
+            key.Event.KeyEvent.bKeyDown = TRUE;
+            key.Event.KeyEvent.wRepeatCount = 1;
+            key.Event.KeyEvent.uChar.UnicodeChar = letter;
+            DWORD written = 0;
+            REQUIRE(WriteConsoleInputW(keyboard, &key, 1, &written));
+        }
+    };
+    type(L"Vid\u00e9os \u65e5\u672c\r");
+    CHECK(read_line(secret) == "Vidéos 日本");
+    type(L"\r");
+    CHECK(read_line(secret).empty());
+    SetConsoleMode(keyboard, mode);
+    CloseHandle(keyboard);
+}
+
 TEST_CASE("a private folder is only accessible to the user") {
     const Folder folder;
     write_file(folder.path / "before", "x");
