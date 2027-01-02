@@ -27,7 +27,7 @@ body:
     attributes:
       label: Version of tgdisk
       description: The one in the Windows settings, under Apps. For your own build, the commit.
-      placeholder: 0.5.0
+      placeholder: 0.6.0
     validations:
       required: true
   - type: input
