@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <system_error>
 
 #include <windows.h>
@@ -243,9 +244,12 @@ std::string local_time(std::int64_t time_ns) {
 }
 
 std::int64_t mtime_ns(const fs::path& file) {
-    const auto time = fs::last_write_time(file);
-    // Tenths of a microsecond since 1601, like FILETIME.
-    return (time.time_since_epoch().count() - 116'444'736'000'000'000) * 100;
+    return from_filetime(fs::last_write_time(file).time_since_epoch().count());
+}
+
+std::int64_t from_filetime(std::int64_t time) {
+    constexpr auto furthest = std::numeric_limits<std::int64_t>::max() / 100;
+    return std::clamp(time - 116'444'736'000'000'000, -furthest, furthest) * 100;
 }
 
 std::string read_file(const fs::path& file) {

@@ -332,6 +332,42 @@ TEST_CASE("disk: a file still open at unmount is kept, unless Windows was to del
     CHECK(read_file(disk.path("recording.mkv")) == "content");
 }
 
+TEST_CASE("disk: very old and very late dates stay as close as possible") {
+    const Folder channels;
+    Machine machine(channels);
+    Disk disk(machine, channels, writing(machine));
+    const auto local = machine.folder.path / "local.txt";
+    for (const auto& file : {disk.path("a.txt"), local}) write_file(file, "a");
+    const auto year_of = [&](int year) {
+        SYSTEMTIME date{.wYear = static_cast<WORD>(year), .wMonth = 3, .wDay = 1};
+        FILETIME time{};
+        REQUIRE(SystemTimeToFileTime(&date, &time));
+        for (const auto& file : {disk.path("a.txt"), local}) {
+            const auto handle = CreateFileW(native(file).c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            REQUIRE(handle != INVALID_HANDLE_VALUE);
+            CHECK(SetFileTime(handle, nullptr, nullptr, &time));
+            CloseHandle(handle);
+        }
+        CHECK(mtime_ns(disk.path("a.txt")) / 100 == mtime_ns(local) / 100);  // "tgdisk put" agrees
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        REQUIRE(GetFileAttributesExW(native(disk.path("a.txt")).c_str(), GetFileExInfoStandard, &data));
+        REQUIRE(FileTimeToSystemTime(&data.ftLastWriteTime, &date));
+        return static_cast<int>(date.wYear);
+    };
+    CHECK(year_of(1601) == 1677);
+    CHECK(year_of(1700) == 1700);
+    CHECK(year_of(2027) == 2027);
+    CHECK(year_of(2200) == 2200);
+    CHECK(year_of(3000) == 2262);
+    // Asks Windows not to touch the date any more: it is not a date.
+    const auto before = mtime_ns(disk.path("a.txt"));
+    const auto handle = CreateFileW(native(disk.path("a.txt")).c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const FILETIME keep{0xFFFFFFFF, 0xFFFFFFFF};
+    CHECK(SetFileTime(handle, nullptr, nullptr, &keep));
+    CloseHandle(handle);
+    CHECK(mtime_ns(disk.path("a.txt")) == before);
+}
+
 TEST_CASE("disk: several programs write at once") {
     const Folder channels;
     Machine machine(channels);

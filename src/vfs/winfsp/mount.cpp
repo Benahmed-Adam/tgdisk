@@ -56,8 +56,6 @@ TgPath to_path(PCWSTR name) {
 // Tenths of a microsecond since 1601.
 UINT64 to_filetime(std::int64_t ns) { return static_cast<UINT64>(ns / 100 + 116'444'736'000'000'000); }
 
-std::int64_t from_filetime(UINT64 time) { return (static_cast<std::int64_t>(time) - 116'444'736'000'000'000) * 100; }
-
 void describe(const Entry& entry, FSP_FSCTL_FILE_INFO& info) {
     info = {};
     info.FileAttributes = entry.directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
@@ -350,7 +348,8 @@ private:
         if (!core.writable()) return STATUS_MEDIA_WRITE_PROTECTED;
         if (mtime == 0) return self(disk).refresh(node, info);
         const auto ino = node.entry.directory ? Result(node.entry.ino) : core.inode(node.handle);
-        return self(disk).answer(ino ? core.set_mtime(*ino, from_filetime(mtime)) : Status(ino.error()), context, info);
+        const auto time = from_filetime(static_cast<std::int64_t>(mtime));
+        return self(disk).answer(ino ? core.set_mtime(*ino, time) : Status(ino.error()), context, info);
     }
 
     static NTSTATUS can_delete(FSP_FILE_SYSTEM* disk, PVOID, PWSTR name) {

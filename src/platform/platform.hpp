@@ -87,6 +87,9 @@ std::string read_line(bool secret);
 
 std::string utf8(const std::filesystem::path& path);
 std::int64_t mtime_ns(const std::filesystem::path& file);
+// Nanoseconds since 1970, from a Windows date: tenths of a microsecond since 1601. They only reach the years 1678 to 2262, and
+// a date outside becomes the nearest one.
+std::int64_t from_filetime(std::int64_t time);
 // "2027-01-31 18:05", in the time zone of this computer.
 std::string local_time(std::int64_t time_ns);
 
