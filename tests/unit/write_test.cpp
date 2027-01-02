@@ -512,6 +512,28 @@ TEST_CASE("write: refused when another computer writes, until takeover") {
     CHECK(disk.read("/new.txt") == "new");
 }
 
+TEST_CASE("write: a cut during a rebuild leaves the old index in place, and nothing is lost") {
+    const Folder channels;
+    Machine machine(channels);
+    machine.put("sent", "/a.txt");
+    {
+        Disk disk(machine, channels, 1h, 1ull << 30, false);
+        disk.save("/report.txt", "not sent yet");
+        REQUIRE_FALSE(disk.core->make_folder(Disk::path("/folder")));  // an operation waits for META
+    }
+    machine.meta.hook = [](std::string_view step) {
+        if (step == "append") throw Error("cut");
+    };
+    CHECK_THROWS_WITH(machine.rebuild(), "cut");
+    machine.meta.hook = [](std::string_view) {};
+    SECTION("rebuilt later") { machine.rebuild(); }
+    SECTION("not rebuilt") {}
+    Disk disk(machine, channels);
+    CHECK(disk.read("/a.txt") == "sent");
+    CHECK(disk.read("/report.txt") == "not sent yet");
+    CHECK(disk.core->stat(Disk::path("/folder")));
+}
+
 TEST_CASE("write: a checkpoint is added to META once enough segments were published") {
     const Folder channels;
     Machine machine(channels);

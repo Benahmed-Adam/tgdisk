@@ -201,13 +201,16 @@ void rebuild(const fs::path& index_file, MetaLog& meta, BlockStore& data) {
         try {
             old.emplace(index_file);
             old->check();
-            sync(*old, meta);
-        } catch (const WriteRefused&) {
-            // Expected: the index lags behind META, which is why it is being rebuilt.
         } catch (const Error& error) {
             spdlog::warn("unreadable old index: {}", error.what());
             old.reset();
         }
+    }
+    try {
+        // A network error ends the rebuild here: the old index is good, and only it knows the files not sent yet.
+        if (old) sync(*old, meta);
+    } catch (const WriteRefused&) {
+        // Expected: the index lags behind META, which is why it is being rebuilt.
     }
 
     auto fresh = index_file, previous = index_file;
