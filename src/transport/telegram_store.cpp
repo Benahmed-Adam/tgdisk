@@ -213,6 +213,14 @@ struct TelegramClient::Session {
             td_api::make_object<td_api::formattedText>(text, std::vector<td_api::object_ptr<td_api::textEntity>>()));
     }
 
+    // Each channel has its own folder: two disks may publish under the same name at the same time.
+    fs::path file_to_send(std::int64_t chat, const std::string& name, const std::string& content) const {
+        const auto folder = cache / std::to_string(chat);
+        fs::create_directories(folder);
+        write_file(folder / name, content);
+        return folder / name;
+    }
+
     // Sends a document and waits for the server to accept it. Returns the final identifier of the message.
     MessageId send(std::int64_t chat, const fs::path& file, const std::string& text) {
         auto id = call<td_api::message>([&] {
@@ -638,8 +646,7 @@ TelegramMetaLog::TelegramMetaLog(std::shared_ptr<TelegramClient> client, std::in
 Task<void> TelegramMetaLog::append(const std::string& name, const std::string& segment) {
     return defer([=, this] {
         auto& session = *client_->session_;
-        const auto file = session.cache / name;
-        write_file(file, segment);
+        const auto file = session.file_to_send(chat_id_, name, segment);
         session.send(chat_id_, file, std::string(caption_prefix) + name);
         fs::remove(file);
     });
@@ -706,8 +713,7 @@ Task<void> TelegramMetaLog::replace_first(const std::string& name, const std::st
         const auto ids = messages(std::numeric_limits<std::size_t>::max());
         if (ids.empty()) throw Error("the journal is empty");
         auto& session = *client_->session_;
-        const auto file = session.cache / name;
-        write_file(file, segment);
+        const auto file = session.file_to_send(chat_id_, name, segment);
         // The message is edited, and keeps its place. TDLib answers once the server has accepted the new document.
         session.call<td_api::message>([&] {
             return td_api::make_object<td_api::editMessageMedia>(chat_id_, ids.back(), nullptr,

@@ -82,6 +82,7 @@ struct Telegram {
     };
     std::map<std::int32_t, std::vector<Download>> downloaded;  // cached ranges, by file
     bool slow = false;                                         // reads wait for finish_downloads()
+    std::size_t together = 1;                                  // no file is read before this many uploads are requested
     std::map<std::int32_t, Download> downloading;              // one range at a time per file
     bool interrupted = false;  // a read replaced another one: the real TDLib ends up dropping its connection
     std::vector<std::int32_t> priorities;                      // of the requested reads, in order
@@ -95,12 +96,19 @@ struct Telegram {
 
     td::ClientManager::Response receive(double timeout) {
         std::unique_lock lock(mutex);
-        changed.wait_for(lock, std::chrono::duration<double>(timeout), [&] { return !responses.empty() || !uploads.empty(); });
-        if (responses.empty() && !uploads.empty()) finish_upload();
+        changed.wait_for(lock, std::chrono::duration<double>(timeout),
+                         [&] { return !responses.empty() || uploads.size() >= together; });
+        if (responses.empty() && uploads.size() >= together)
+            while (!uploads.empty()) finish_upload();
         if (responses.empty()) return {0, 0, nullptr};
         auto response = std::move(responses.front());
         responses.pop_front();
         return response;
+    }
+
+    void wait_upload() {
+        std::unique_lock lock(mutex);
+        REQUIRE(changed.wait_for(lock, std::chrono::seconds(10), [&] { return !uploads.empty(); }));
     }
 
     // Waits until `count` reads have been requested in total.
@@ -521,6 +529,22 @@ TEST_CASE("Telegram: the META segments come back in order") {
     server.failures = {{td_api::editMessageMedia::ID, 400, "Message can't be edited"}};
     CHECK_THROWS_WITH(meta.replace_first("000000000000-key.jsonl", "refused").get(), ContainsSubstring("can't be edited"));
     CHECK(meta.first().get() == "new");
+}
+
+TEST_CASE("Telegram: two disks that publish at once under the same name keep their own journal") {
+    const Folder folder;
+    Telegram server;
+    server.channels = {{-2, {"tgdisk META"}}, {-4, {"other META"}}};
+    server.together = 2;
+    const auto client = connect(folder);
+    TelegramMetaLog meta(client, -2), other(client, -4);
+    const std::string name = "000000000001-000000000001.jsonl";
+    auto publication = std::async(std::launch::async, [&] { meta.append(name, "of this disk").get(); });
+    server.wait_upload();  // its file is written, and not read yet
+    other.append(name, "of the other").get();
+    publication.get();
+    CHECK(meta.first().get() == "of this disk");
+    CHECK(other.first().get() == "of the other");
 }
 
 namespace {
